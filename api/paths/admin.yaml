@@ -6,7 +6,7 @@ adminLogin:
     - admin
     summary: 管理员登录
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E7%99%BB%E5%BD%95%E4%B8%8E%E6%B5%8F%E8%A7%88%E5%99%A8%E8%BA%AB%E4%BB%BD
+      url: ../../docs/contracts/admin.md#登录与浏览器身份
     security: []
     parameters:
     - $ref: ../openapi.yaml#/components/parameters/Origin
@@ -61,7 +61,7 @@ adminLogout:
     - admin
     summary: 退出管理员会话
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E7%99%BB%E5%BD%95%E4%B8%8E%E6%B5%8F%E8%A7%88%E5%99%A8%E8%BA%AB%E4%BB%BD
+      url: ../../docs/contracts/admin.md#登录与浏览器身份
     security:
     - AdminCookie: []
       CSRFToken: []
@@ -100,7 +100,7 @@ adminGetState:
     - admin
     summary: 读取一致管理快照
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E7%AE%A1%E7%90%86%E5%BF%AB%E7%85%A7
+      url: ../../docs/contracts/admin.md#管理快照
     security:
     - AdminCookie: []
     responses:
@@ -140,7 +140,7 @@ adminCreateCredential:
     - admin
     summary: 签发凭据并一次性交付秘密
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E5%87%AD%E6%8D%AE%E6%A8%A1%E5%9E%8B%E4%B8%8E%E4%B8%80%E6%AC%A1%E6%80%A7%E4%BA%A4%E4%BB%98
+      url: ../../docs/contracts/admin.md#凭据模型与一次性交付
     security:
     - AdminCookie: []
       CSRFToken: []
@@ -187,7 +187,7 @@ adminRotateCredential:
     - admin
     summary: 轮换凭据并撤销旧授权
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E5%87%AD%E6%8D%AE%E5%A4%B1%E6%95%88%E4%B8%8E%E8%BD%AE%E6%8D%A2
+      url: ../../docs/contracts/admin.md#凭据失效与轮换
     security:
     - AdminCookie: []
       CSRFToken: []
@@ -237,7 +237,7 @@ adminRevokeCredential:
     - admin
     summary: 撤销凭据
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E5%87%AD%E6%8D%AE%E5%A4%B1%E6%95%88%E4%B8%8E%E8%BD%AE%E6%8D%A2
+      url: ../../docs/contracts/admin.md#凭据失效与轮换
     security:
     - AdminCookie: []
       CSRFToken: []
@@ -283,7 +283,7 @@ adminUpdateNote:
     - admin
     summary: 修改会话备注
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E5%A4%87%E6%B3%A8%E5%8F%8A%E7%BB%93%E6%9D%9F%E6%93%8D%E4%BD%9C
+      url: ../../docs/contracts/admin.md#备注及结束操作
     security:
     - AdminCookie: []
       CSRFToken: []
@@ -333,7 +333,7 @@ adminEndSession:
     - admin
     summary: 结束设备会话
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E5%A4%87%E6%B3%A8%E5%8F%8A%E7%BB%93%E6%9D%9F%E6%93%8D%E4%BD%9C
+      url: ../../docs/contracts/admin.md#备注及结束操作
     security:
     - AdminCookie: []
       CSRFToken: []
@@ -379,7 +379,7 @@ adminEndClient:
     - admin
     summary: 结束 MCP 客户端
     externalDocs:
-      url: ../../docs/contracts/admin.md#%E5%A4%87%E6%B3%A8%E5%8F%8A%E7%BB%93%E6%9D%9F%E6%93%8D%E4%BD%9C
+      url: ../../docs/contracts/admin.md#备注及结束操作
     security:
     - AdminCookie: []
       CSRFToken: []

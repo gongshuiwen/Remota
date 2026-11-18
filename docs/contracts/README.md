@@ -30,7 +30,7 @@
 
 本项目的 OpenAPI YAML 使用纯 `$ref`，不在引用旁覆盖字段；摘要和说明写在被引用对象中。这是项目维护约定，校验器会明确拒绝带附加字段的引用。相同的响应头映射通过文件内 YAML 锚点复用，特殊响应头仍显式声明。
 
-`externalDocs.url` 使用 ASCII URI 引用，中文标题的锚点须采用 UTF-8 百分号编码；本地文档链接检查会解码后核对原始标题。
+维护用 YAML 的 `externalDocs.url` 保留可读的中文锚点。预览脚本打包后在临时 JSON 中将非 ASCII 字符转换为 UTF-8 百分号编码，供 Scalar 使用；同源的 Markdown 预览路由按 GitHub 规则生成标题锚点，支持中文定位和相对链接。本地文档链接检查仍核对原始中文标题，启动方法见[根 README](../../README.md#openapi-文档预览)。
 
 [api/http.generated.json](../../api/http.generated.json)是供 Go HTTP 测试读取的确定性索引，包含方法、路径模式、模型名称、状态码及响应头约束。Python 生成时统一解析多文件引用；Go 只查绑定并调用既有 Schema 校验器，不再解释 OpenAPI。索引不是 OpenAPI 文档，也不复制消息字段定义。设备和管理文档中标记的端点表同样自动生成。修改 YAML 后通过[校验入口](acceptance/README.md#最小校验入口)的 `--refresh-openapi` 刷新并一并提交；不得手工修改生成内容。默认校验只读，会拒绝过期产物、重复 YAML 键、非字符串状态码、循环引用和外部网络引用；文件引用仅允许 `api/` 内的 YAML 与指定的共享消息目录。
 

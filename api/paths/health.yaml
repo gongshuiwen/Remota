@@ -7,7 +7,7 @@ getHealth:
     summary: 读取公共健康状态
     security: []
     externalDocs:
-      url: ../../docs/contracts/README.md#http-%E4%B8%8E-json
+      url: ../../docs/contracts/README.md#http-与-json
     responses:
       '200':
         $ref: ../openapi.yaml#/components/responses/HealthReady

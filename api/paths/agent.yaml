@@ -6,7 +6,7 @@ agentCreateSession:
     - agent
     summary: 注册临时设备会话
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E6%B3%A8%E5%86%8C%E5%92%8C%E6%9C%AC%E6%9C%BA%E5%86%B3%E5%AE%9A
+      url: ../../docs/contracts/agent.md#注册和本机决定
     security:
     - AccessBearer: []
     requestBody:
@@ -58,7 +58,7 @@ agentGetSession:
     - agent
     summary: 读取设备会话，不续租
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E8%AE%BE%E5%A4%87%E4%BC%9A%E8%AF%9D
+      url: ../../docs/contracts/agent.md#设备会话
     security:
     - AgentBearer: []
     parameters:
@@ -96,7 +96,7 @@ agentDecideSession:
     - agent
     summary: 提交本机接入决定
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E6%B3%A8%E5%86%8C%E5%92%8C%E6%9C%AC%E6%9C%BA%E5%86%B3%E5%AE%9A
+      url: ../../docs/contracts/agent.md#注册和本机决定
     security:
     - AgentBearer: []
     parameters:
@@ -144,7 +144,7 @@ agentReduceConsent:
     - agent
     summary: 收紧本机授权
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E9%99%8D%E6%9D%83%E5%92%8C%E7%BB%93%E6%9D%9F
+      url: ../../docs/contracts/agent.md#降权和结束
     security:
     - AgentBearer: []
     parameters:
@@ -192,7 +192,7 @@ agentPollSession:
     - agent
     summary: 轮询租约和事件
     externalDocs:
-      url: ../../docs/contracts/agent.md#poll-%E4%B8%8E%E7%A7%9F%E7%BA%A6
+      url: ../../docs/contracts/agent.md#poll-与租约
     security:
     - AgentBearer: []
     parameters:
@@ -242,7 +242,7 @@ agentCloseSession:
     - agent
     summary: 结束设备会话
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E9%99%8D%E6%9D%83%E5%92%8C%E7%BB%93%E6%9D%9F
+      url: ../../docs/contracts/agent.md#降权和结束
     security:
     - AgentBearer: []
     parameters:
@@ -290,7 +290,7 @@ agentReportCall:
     - agent
     summary: 回报固定诊断结果
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E4%BB%BB%E5%8A%A1%E8%AF%B7%E6%B1%82%E4%B8%8E%E5%9B%9E%E6%89%A7
+      url: ../../docs/contracts/agent.md#任务请求与回执
     security:
     - AgentBearer: []
     parameters:
@@ -335,7 +335,7 @@ agentStartTask:
     - agent
     summary: 申请任务开始许可
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E4%BB%BB%E5%8A%A1%E8%AF%B7%E6%B1%82%E4%B8%8E%E5%9B%9E%E6%89%A7
+      url: ../../docs/contracts/agent.md#任务请求与回执
     security:
     - AgentBearer: []
     parameters:
@@ -384,7 +384,7 @@ agentReportReceipt:
     - agent
     summary: 回报任务执行证据
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E4%BB%BB%E5%8A%A1%E8%AF%B7%E6%B1%82%E4%B8%8E%E5%9B%9E%E6%89%A7
+      url: ../../docs/contracts/agent.md#任务请求与回执
     security:
     - AgentBearer: []
     parameters:
@@ -433,7 +433,7 @@ agentReportResult:
     - agent
     summary: 回报任务完整结果
     externalDocs:
-      url: ../../docs/contracts/agent.md#%E4%BB%BB%E5%8A%A1%E8%AF%B7%E6%B1%82%E4%B8%8E%E5%9B%9E%E6%89%A7
+      url: ../../docs/contracts/agent.md#任务请求与回执
     security:
     - AgentBearer: []
     parameters:
