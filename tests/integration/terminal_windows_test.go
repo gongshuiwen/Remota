@@ -15,6 +15,21 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const procThreadAttributeJobList = 0x0002000d
+
+func newTestJob(t *testing.T) windows.Handle {
+	t.Helper()
+	job, err := windows.CreateJobObject(nil, nil)
+	require(t, err)
+	t.Cleanup(func() { require(t, windows.CloseHandle(job)) })
+	// This also reaps children if the test controller dies before cleanup.
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)))
+	require(t, err)
+	return job
+}
+
 type terminalText struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -40,6 +55,13 @@ type agentTerminal struct {
 
 func startTerminal(t *testing.T, executable, address, access string) *agentTerminal {
 	t.Helper()
+	a := openTerminal(t, executable, address, access)
+	a.prompt(t, "Press Enter to accept")
+	return a
+}
+func openTerminal(t *testing.T, executable, address, access string) *agentTerminal {
+	t.Helper()
+	job := newTestJob(t)
 	// ConPTY requires synchronous pipes; os.Pipe can return overlapped handles.
 	pipe := func() (*os.File, *os.File) {
 		var read, write windows.Handle
@@ -72,9 +94,10 @@ func startTerminal(t *testing.T, executable, address, access string) *agentTermi
 			t.Error("access credential was echoed by the native Windows terminal")
 		}
 	})
-	attributes, err := windows.NewProcThreadAttributeList(1)
+	attributes, err := windows.NewProcThreadAttributeList(2)
 	require(t, err)
 	defer attributes.Delete()
+	require(t, attributes.Update(procThreadAttributeJobList, unsafe.Pointer(&job), unsafe.Sizeof(job)))
 	// This attribute takes HPCON by value, unlike handle-list attributes. Pass
 	// its integer value directly instead of constructing an invalid Go pointer.
 	update := windows.NewLazySystemDLL("kernel32.dll").NewProc("UpdateProcThreadAttribute")
@@ -97,7 +120,6 @@ func startTerminal(t *testing.T, executable, address, access string) *agentTermi
 	windows.CloseHandle(process.Thread)
 	a.prompt(t, "Access credential:")
 	a.send(t, access)
-	a.prompt(t, "Press Enter to accept")
 	return a
 }
 
@@ -110,13 +132,30 @@ func (a *agentTerminal) send(t *testing.T, text string) {
 func (a *agentTerminal) prompt(t *testing.T, text string) {
 	t.Helper()
 	eventually(t, 15*time.Second, func() bool {
-		if status, _ := windows.WaitForSingleObject(a.process, 0); status == windows.WAIT_OBJECT_0 {
-			var code uint32
-			windows.GetExitCodeProcess(a.process, &code)
-			t.Fatalf("native Agent exited before terminal confirmation: code %d", code)
+		if exited, err := a.exited(t); exited {
+			t.Fatalf("native Agent exited before terminal confirmation: %v", err)
 		}
 		return strings.Contains(a.text.String(), text)
 	})
+}
+
+// A failed handle query fails the test. The returned error is the exit status.
+func (a *agentTerminal) exited(t *testing.T) (bool, error) {
+	t.Helper()
+	status, err := windows.WaitForSingleObject(a.process, 0)
+	require(t, err)
+	if status == uint32(windows.WAIT_TIMEOUT) {
+		return false, nil
+	}
+	if status != windows.WAIT_OBJECT_0 {
+		t.Fatalf("unexpected native Agent wait status %d", status)
+	}
+	var code uint32
+	require(t, windows.GetExitCodeProcess(a.process, &code))
+	if code != 0 {
+		return true, fmt.Errorf("native Agent exit code %d", code)
+	}
+	return true, nil
 }
 
 func (a *agentTerminal) finish(t *testing.T) {
@@ -124,11 +163,8 @@ func (a *agentTerminal) finish(t *testing.T) {
 	if !a.stop() {
 		t.Fatal("native Agent did not end")
 	}
-	var code uint32
-	require(t, windows.GetExitCodeProcess(a.process, &code))
-	if code != 0 {
-		t.Fatalf("native Agent exit code %d", code)
-	}
+	_, err := a.exited(t)
+	require(t, err)
 }
 
 func (a *agentTerminal) stop() bool {

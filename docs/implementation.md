@@ -424,7 +424,7 @@ REMOTA_BINARY_DIR="$PWD/dist/linux-amd64" go test -mod=readonly -count=1 -run '^
 
 [联合场景](../web/e2e/https.spec.ts)串起浏览器签发凭据、一次终端 full 二次确认、八个 MCP 工具、真实双流输出、取消及跨租约命令。控制器确认命令父子进程已启动后，使用单调时间观察至少 33 秒并核对持续 poll；浏览器撤销 access 凭据后，同时核对任务无详情、Agent 退出、实际父子进程退出及管理台回收投影。最后轮换 MCP 凭据，检查旧身份失效、新身份重新初始化，以及退出后的浏览器清理。本机降权、结束与既有故障矩阵继续由 2.3、2.4、2.5 和 2.6 的测试承接，不在本批重复启动 Agent。
 
-[测试控制器](../tests/integration/https_linux_test.go)只负责 TLS 代理、产品进程、私有管道与终端输入，不增加产品接口或替代业务处理。每次生成独立 CA，仅导入[一次性浏览器 NSS 数据库](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/cert_management.md)，Agent 和 MCP 使用本次 CA；不改系统信任库。浏览器保留 user namespace sandbox，不忽略 HTTPS 错误。反例验证未知 CA、域名不匹配，以及代理下的 Host、Origin 和 CSRF 拒绝；Agent 未信任 CA 时须明确报告证书校验失败并且没有创建会话。Cookie 须保持 Secure、HttpOnly 和 SameSite=Strict。秘密仅经私有管道和测试内存交付，关闭 trace 与失败页面快照；终端不得回显 access 凭据。
+[测试控制器](../tests/integration/https_test.go)只负责 TLS 代理、产品进程、私有管道与终端输入，不增加产品接口或替代业务处理。Linux 模式每次生成独立 CA，仅导入[一次性浏览器 NSS 数据库](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/cert_management.md)，Agent 和 MCP 使用本次 CA，不改系统信任库；Windows 的信任与清理见[原生产品联合验收](#windows-原生产品联合验收)。浏览器保留平台沙箱，不忽略 HTTPS 错误。反例验证未知 CA、域名不匹配，以及代理下的 Host、Origin 和 CSRF 拒绝；Agent 未信任 CA 时须明确报告证书校验失败并且没有创建会话。Cookie 须保持 Secure、HttpOnly 和 SameSite=Strict。秘密仅经私有管道和测试内存交付，关闭 trace 与失败页面快照；终端不得回显 access 凭据。
 
 本入口需要与构建架构一致的 Linux 环境、Chromium、certutil（Ubuntu 包 libnss3-tools）、伪终端、sh/bash 及可用的 user namespace sandbox。通常以普通用户运行；root 启动时浏览器降为 uid/gid 65534，浏览器文件须对该用户可执行。Windows 使用 WSL 运行 Linux 产品与浏览器，Playwright 驱动仍可在 Windows 运行；REMOTA_E2E_WSL_DISTRO 的含义与前文相同。
 
@@ -509,13 +509,41 @@ go test -mod=readonly -count=1 -v -timeout=90s ./internal/server/store ./cmd/rem
 
 完整检查沿用 [2.2 根模块](#22-启动与管理底座结果)及 [2.0 validation](#复跑入口与收口条件)入口；本次根模块测试超时为 150 秒、validation 为 120 秒。Windows 本机没有 C 编译器，使用普通 Go 测试；Linux 使用 -race。契约静态校验及 10 个 Python 测试通过。本批没有改变协议字段或业务行为，没有生成新的发行包；上述结果不替代真实休眠或 Windows 发行包联合验收。
 
+### Windows 原生产品联合验收
+
+第六批以第五批提交 ab12d93f3891c542a5674771535b8da443c74b9c 为产品代码基线，结合本批未提交的测试与文档调整执行；本机工作区构建不作为干净来源发行包。继续使用统一构建及原有 HTTPS 入口，默认仍验收 Linux。设置 REMOTA_HTTPS_TARGET=windows 后，控制器、服务端、Agent 和浏览器均在 Windows 原生运行，浏览器可使用已安装的 Edge。
+
+共用[既有业务场景](../web/e2e/https.spec.ts)，用一次命令核对双流独立截断和成功退出。真实产品重启前先检查旧进程的退出结果，重启后核对持久凭据、旧管理员身份失效、临时会话清空及 MCP 重新连接。Windows 复用[终端与 Job 辅助逻辑](../tests/integration/terminal_windows_test.go)，PID 标记兼容 LF 和 CRLF。长命令启动的 PID 观察和 MCP 查询共用 8 秒期限，超时报告最后一次观察结果。跨租约仍实际观察至少 33 秒。
+
+Windows 的 Go 和浏览器使用系统证书库。原生联合验收通过私有管道交付有效期一小时的独立测试 CA，Node 测试父进程校验后仅临时加入当前用户 Root，收尾时按本次确切 SHA-1 删除。Playwright 为证书导入、控制器退出及证书删除各留出时间，导入最多等待 45 秒，删除最多等待两分钟。若 Windows 弹出确认，操作者需核对输出的测试 CA 指纹后确认。清理未完成则验收失败，保留公开 ca.cer，并同时报告原始错误、指纹和恢复路径。Windows Agent 的未知 CA 反例连接另一个未受信任的测试 TLS 端点，仍要求明确的证书校验错误且没有创建会话。
+
+从仓库根目录使用具备 Go 1.27.3、Node 26.13.1 的 PowerShell，浏览器路径按安装位置调整：
+
+```powershell
+$env:REMOTA_HTTPS_TARGET = 'windows'
+$env:REMOTA_HTTPS_CHROMIUM = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+npm --prefix web run test:https
+```
+
+该入口先构建 dist/windows-amd64 下的两个产品 .exe，再编译私有测试控制器。已有同架构产物时，可设置 REMOTA_BINARY_DIR 指向该目录并跳过产品重建；无效显式目录不会回退。REMOTA_HTTPS_TARGET=linux 或不设置时继续沿用前文 Linux/WSL 入口。
+
+| 实际执行环境 | 验证结果 |
+|---|---|
+| Windows amd64，build 26200，NTFS；Go 1.27.3、Node 26.13.1、Edge 157.0.4341.60 | 原生完整 HTTPS 场景和测试 CA 清理通过，覆盖内嵌管理台、证书正反例、本机 full、真实 MCP、有限输出、取消、跨租约撤权、父子进程回收及产品重启；根模块和 validation 的依赖校验、vet、完整 Go 测试通过，原有 Windows Agent + WSL MCP 的 10 个场景通过 |
+| Windows Node 26.13.1 驱动；WSL Linux amd64，Ubuntu 24.04.5 LTS、内核 6.18.58.1，Go 1.27.3、GCC 13.3.0、Chromium 158.0.8127.18 | 共用的完整 HTTPS 场景通过；根模块和 validation 的依赖校验、vet、完整竞态测试通过 |
+
+首轮 Windows 验收检出了 PID 标记的 CRLF 解析遗漏，也曾因测试 CA 删除确认超时返回失败。整理后，Windows 原生和 WSL Linux 的完整 HTTPS 场景复验通过，按本轮指纹核对 Windows 测试 CA 已删除。前端 79 个单元测试、类型及格式检查通过，新增反例用模拟删除失败核对两类错误及恢复路径。初次验收的静态契约校验和 10 个 Python 工具测试通过。
+
+源码验收不能替代 Windows 候选包、解压产物、托管 CI 或真实休眠验收；运行范围仍见下文。
+
+
 ### 剩余缺口与通过条件
 
 | 待验证或待定位项 | 当前边界与补齐条件 |
 |---|---|
 | 偶发启动确认超时 | 第三批曾出现一次超时，本轮复验未复现，原因仍未确认；继续按原期限判失败，保留控制器的脱敏诊断，取得可定位证据后修复并复验 |
 | 真实休眠 | 普通时钟推进、模拟休眠及清醒状态下跨租约观察已覆盖；真实设备休眠与恢复尚未执行。沿用[现有时钟探针](#复跑入口与收口条件)及 [B06](contracts/acceptance/README.md#b06-时钟回拨提前与系统休眠)，核对恢复后的授权失效与进程回收，并保留 OS 休眠/恢复记录 |
-| Windows 发布验收 | 本机原生存储与启动回归已通过；Windows 候选包、解压产物联合验收及托管 CI 门禁尚未完成 |
+| Windows 发布验收 | 本机原生存储、启动及产品 HTTPS 联合验收已通过；Windows 候选包、解压产物验收及托管 CI 门禁尚未完成 |
 | 其他架构与 macOS | 按 [2.0 平台矩阵](#已验证的能力与限制)及 [B07](contracts/acceptance/README.md#b07-平台执行与-agent-崩溃)补齐相应原生进程回收、计时与产物验收；交叉编译结果不代表平台支持 |
 
 当前交付范围为 Linux amd64 候选包，2.7 尚未整体完成；正式发布仍待后续安排。运行者使用的适用范围与操作步骤统一见[运行说明](operations.md)。

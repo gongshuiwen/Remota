@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"mime"
@@ -62,13 +63,20 @@ type httpPeer struct {
 
 func (p *httpPeer) exchange(t *testing.T, method, path string, body any, headers http.Header, status int) (object, http.Header) {
 	t.Helper()
+	v, h, err := p.exchangeContext(t, context.Background(), method, path, body, headers, status)
+	require(t, err)
+	return v, h
+}
+
+func (p *httpPeer) exchangeContext(t *testing.T, ctx context.Context, method, path string, body any, headers http.Header, status int) (object, http.Header, error) {
+	t.Helper()
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		require(t, err)
 		reader = bytes.NewReader(b)
 	}
-	r, err := http.NewRequest(method, p.url+path, reader)
+	r, err := http.NewRequestWithContext(ctx, method, p.url+path, reader)
 	require(t, err)
 	r.Header = headers.Clone()
 	if r.Header == nil {
@@ -78,19 +86,23 @@ func (p *httpPeer) exchange(t *testing.T, method, path string, body any, headers
 		r.Header.Set("Content-Type", "application/json")
 	}
 	response, err := p.client.Do(r)
-	require(t, err)
+	if err != nil {
+		return nil, nil, err
+	}
 	defer response.Body.Close()
 	if response.StatusCode != status {
 		t.Fatalf("%s %s: HTTP %d, want %d", method, path, response.StatusCode, status)
 	}
 	b, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	require(t, err)
+	if err != nil {
+		return nil, nil, err
+	}
 	if path != "/mcp" {
 		contract, err := contracttest.Load()
 		require(t, err)
 		require(t, contract.Check(r, response.StatusCode, response.Header, b))
 		if len(b) == 0 {
-			return nil, response.Header
+			return nil, response.Header, nil
 		}
 	} else {
 		if response.Header.Get("Cache-Control") != "no-store" {
@@ -100,7 +112,7 @@ func (p *httpPeer) exchange(t *testing.T, method, path string, body any, headers
 			if len(b) != 0 {
 				t.Fatal("unexpected MCP response body")
 			}
-			return nil, response.Header
+			return nil, response.Header, nil
 		}
 		media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 		if err != nil || media != "application/json" {
@@ -109,7 +121,7 @@ func (p *httpPeer) exchange(t *testing.T, method, path string, body any, headers
 	}
 	v, err := protocol.Parse(b)
 	require(t, err)
-	return v.(object), response.Header
+	return v.(object), response.Header, nil
 }
 
 type mcpClient struct {
@@ -121,8 +133,9 @@ type mcpClient struct {
 func newMCPClient(t *testing.T, peer *httpPeer, token string) *mcpClient {
 	t.Helper()
 	m := &mcpClient{peer: peer, token: token}
-	v, h := m.rpc(t, "initialize", object{"protocolVersion": "2025-11-25", "capabilities": object{},
+	v, h, err := m.rpc(t, context.Background(), "initialize", object{"protocolVersion": "2025-11-25", "capabilities": object{},
 		"clientInfo": object{"name": "integration acceptance", "version": "1"}}, "MCPInitializeResponse")
+	require(t, err)
 	m.session = h.Get("Mcp-Session-Id")
 	if m.session == "" || v["result"].(object)["protocolVersion"] != "2025-11-25" {
 		t.Fatal("MCP initialization did not negotiate the contract")
@@ -150,21 +163,34 @@ func (m *mcpClient) headers() http.Header {
 	return h
 }
 
-func (m *mcpClient) rpc(t *testing.T, method string, params object, model string) (object, http.Header) {
+func (m *mcpClient) rpc(t *testing.T, ctx context.Context, method string, params object, model string) (object, http.Header, error) {
 	t.Helper()
 	m.next++
 	id := fmt.Sprint(m.next)
-	v, h := m.peer.exchange(t, "POST", "/mcp", object{"jsonrpc": "2.0", "id": id, "method": method, "params": params}, m.headers(), 200)
+	v, h, err := m.peer.exchangeContext(t, ctx, "POST", "/mcp", object{"jsonrpc": "2.0", "id": id, "method": method, "params": params}, m.headers(), 200)
+	if err != nil {
+		return nil, nil, err
+	}
 	require(t, m.peer.validator.Validate(model, v))
 	if v["id"] != id {
 		t.Fatal("MCP response ID changed")
 	}
-	return v, h
+	return v, h, nil
 }
 
 func (m *mcpClient) ok(t *testing.T, name string, args object) object {
 	t.Helper()
-	v, _ := m.rpc(t, "tools/call", object{"name": name, "arguments": args}, "MCPToolResponse")
+	v, err := m.call(t, context.Background(), name, args)
+	require(t, err)
+	return v
+}
+
+func (m *mcpClient) call(t *testing.T, ctx context.Context, name string, args object) (object, error) {
+	t.Helper()
+	v, _, err := m.rpc(t, ctx, "tools/call", object{"name": name, "arguments": args}, "MCPToolResponse")
+	if err != nil {
+		return nil, err
+	}
 	r := v["result"].(object)
 	body := r["structuredContent"].(object)
 	text, err := protocol.Parse([]byte(r["content"].([]any)[0].(object)["text"].(string)))
@@ -178,7 +204,7 @@ func (m *mcpClient) ok(t *testing.T, name string, args object) object {
 	if body["ok"] != true {
 		t.Fatalf("%s: %s", name, body["error"].(object)["code"])
 	}
-	return body["data"].(object)
+	return body["data"].(object), nil
 }
 
 func (m *mcpClient) task(t *testing.T, sid, tid string) object {

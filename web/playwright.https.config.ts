@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test';
+import { httpsGlobalMS, httpsTestMS } from './e2e/https';
 
 export default defineConfig({
   testDir: './e2e',
@@ -6,7 +7,7 @@ export default defineConfig({
   globalSetup: './e2e/https.ts',
   workers: 1,
   retries: 0,
-  timeout: 120_000,
-  globalTimeout: 360_000,
+  timeout: httpsTestMS,
+  globalTimeout: httpsGlobalMS,
   use: { trace: 'off', ignoreHTTPSErrors: false, viewport: { width: 1440, height: 960 } },
 });

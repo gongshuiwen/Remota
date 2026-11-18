@@ -23,7 +23,7 @@ cat release.json
 
 - 真实设备休眠与恢复仍待验证，普通时钟推进和清醒状态下跨租约观察不能代替该项验收。
 - 既往有一次启动确认超时尚未定位，本轮重复验收未复现，仍保留为稳定性观察项。
-- 2026-11-18 的源码修复已通过 Windows 原生存储、恢复与启动回归，来源和环境见源码仓库 docs/implementation.md 的“Windows 原生存储与启动回归”一节；Windows 发行包、托管 CI 及其他架构与 macOS 的原生发布验收尚未完成。
+- 2026-11-18 的源码修复已通过 Windows 原生存储、恢复、启动及产品 HTTPS 联合验收，来源、环境和测试证书清理要求见源码仓库 docs/implementation.md 的“Windows 原生存储与启动回归”和“Windows 原生产品联合验收”两节；Windows 发行包、解压产物、托管 CI 及其他架构与 macOS 的原生发布验收尚未完成。
 
 当前交付仍为 Linux amd64 候选包。需要复验时，在包的 revision 对应源码检出中，按 docs/implementation.md 的“Linux amd64 候选包与 CI”一节使用现有 tools/verify-release.mjs；测试依赖仅用于验收。包内 RUNNING.md 即本说明的构建时副本，可独立阅读。
 

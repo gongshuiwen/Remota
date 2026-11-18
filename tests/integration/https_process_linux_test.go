@@ -5,20 +5,12 @@ package integration
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,12 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type httpsProcess struct {
-	done chan struct{}
-	err  error
-}
-
-func startHTTPSProcess(t *testing.T, cmd *exec.Cmd) *httpsProcess {
+func startHTTPSProcess(t *testing.T, _ context.Context, cmd *exec.Cmd) *httpsProcess {
 	t.Helper()
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
@@ -41,7 +28,7 @@ func startHTTPSProcess(t *testing.T, cmd *exec.Cmd) *httpsProcess {
 	require(t, cmd.Start())
 	p := &httpsProcess{done: make(chan struct{})}
 	go func() { p.err = cmd.Wait(); close(p.done) }()
-	t.Cleanup(func() {
+	p.stop = func() {
 		select {
 		case <-p.done:
 			return
@@ -59,29 +46,9 @@ func startHTTPSProcess(t *testing.T, cmd *exec.Cmd) *httpsProcess {
 			}
 			t.Error("HTTPS test process required forced cleanup")
 		}
-	})
+	}
+	t.Cleanup(p.stop)
 	return p
-}
-
-func httpsCertificate(t *testing.T) (tls.Certificate, []byte) {
-	t.Helper()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require(t, err)
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Remota test CA"},
-		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	rootDER, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
-	require(t, err)
-	parent, err := x509.ParseCertificate(rootDER)
-	require(t, err)
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require(t, err)
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter,
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, parent, &leafKey.PublicKey, rootKey)
-	require(t, err)
-	return tls.Certificate{Certificate: [][]byte{leafDER, rootDER}, PrivateKey: leafKey}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
 }
 
 // The browser owns a disposable NSS database. No system or real user roots are changed.
@@ -121,7 +88,7 @@ func startHTTPSBrowser(t *testing.T, ctx context.Context, executable string, ca 
 	cmd.Env, cmd.SysProcAttr = env, &syscall.SysProcAttr{Credential: credential, Setsid: true, Pdeathsig: syscall.SIGKILL}
 	var output httpsText
 	cmd.Stderr = &output
-	p := startHTTPSProcess(t, cmd)
+	p := startHTTPSProcess(t, ctx, cmd)
 	var port string
 	eventually(t, 15*time.Second, func() bool {
 		select {
@@ -138,18 +105,6 @@ func startHTTPSBrowser(t *testing.T, ctx context.Context, executable string, ca 
 	})
 	return "http://127.0.0.1:" + port
 }
-
-type httpsText struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (b *httpsText) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Write(p)
-}
-func (b *httpsText) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
 
 type httpsAgent struct {
 	process *httpsProcess
@@ -184,7 +139,7 @@ func startHTTPSAgent(t *testing.T, ctx context.Context, executable, origin, toke
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "SSL_CERT_FILE=" + certificate, "SSL_CERT_DIR=" + emptyRoots}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0, Pdeathsig: syscall.SIGKILL}
-	a.process = startHTTPSProcess(t, cmd)
+	a.process = startHTTPSProcess(t, ctx, cmd)
 	a.prompt(t, "Access credential:")
 	eventually(t, 5*time.Second, func() bool {
 		settings, err := unix.IoctlGetTermios(fd, unix.TCGETS)
@@ -210,3 +165,90 @@ func (a *httpsAgent) prompt(t *testing.T, prompt string) {
 		return strings.Contains(a.text.String(), prompt)
 	})
 }
+
+func (a *httpsAgent) exited(_ *testing.T) (bool, error) {
+	select {
+	case <-a.process.done:
+		return true, a.process.err
+	default:
+		return false, nil
+	}
+}
+
+type httpsCommand struct{ text, shell, marker string }
+
+func newHTTPSCommand(t *testing.T, marker string) *httpsCommand {
+	c := &httpsCommand{shell: "sh", marker: marker}
+	if marker == "" {
+		c.text = "printf 'tls-out'; head -c 9000 /dev/zero | tr '\\000' x; { printf 'tls-err'; head -c 9000 /dev/zero | tr '\\000' e; } >&2"
+	} else {
+		t.Cleanup(func() { cleanupHTTPSCommand(marker) })
+		q := "'" + strings.ReplaceAll(marker, "'", "'\\''") + "'"
+		c.text = "echo $$ > " + q + "; bash -c 'exec -a \"$0\" sleep 70' " + q + " & echo $! >> " + q + "; wait"
+	}
+	return c
+}
+func (c *httpsCommand) observeStart(_ *testing.T) int {
+	b, err := os.ReadFile(c.marker)
+	if err != nil {
+		return 0
+	}
+	return len(strings.Fields(string(b)))
+}
+func (c *httpsCommand) stopped() bool { return httpsCommandStopped(c.marker) }
+func httpsCommandStopped(marker string) bool {
+	b, err := os.ReadFile(marker)
+	if err != nil || len(strings.Fields(string(b))) != 2 {
+		return false
+	}
+	for _, text := range strings.Fields(string(b)) {
+		pid, err := strconv.Atoi(text)
+		if err != nil {
+			return false
+		}
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !strings.HasPrefix(string(stat[strings.LastIndex(string(stat), ")")+1:]), " Z") {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanupHTTPSCommand(marker string) {
+	b, _ := os.ReadFile(marker)
+	ids := strings.Fields(string(b))
+	if len(ids) != 2 {
+		return
+	}
+	parent, err := strconv.Atoi(ids[0])
+	if err != nil || parent <= 1 {
+		return
+	}
+	for _, text := range ids {
+		pid, err := strconv.Atoi(text)
+		if err != nil {
+			continue
+		}
+		args, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		group, groupErr := syscall.Getpgid(pid)
+		if err == nil && groupErr == nil && group == parent && bytes.Contains(args, []byte(marker)) {
+			syscall.Kill(-group, syscall.SIGKILL)
+			return
+		}
+	}
+}
+
+type httpsText struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *httpsText) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+func (b *httpsText) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
