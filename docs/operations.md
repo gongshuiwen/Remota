@@ -1,6 +1,6 @@
 # Remota Linux amd64 候选包运行说明
 
-本候选包包含服务端、内嵌管理台和 Agent，运行时无需 Go、Node.js 或 Python。Agent 执行命令时仍需要本机可用的 `sh`；本机确认需要交互式终端。候选包不等于全部平台验收完成：当前链路在 Linux amd64 验证，真实休眠、其他架构与 macOS 原生验证仍待完成，Windows 原生服务端存在存储初始化问题。
+本说明适用于 Linux amd64 候选包，包含服务端、内嵌管理台和 Agent，运行时无需 Go、Node.js 或 Python。Agent 执行命令时仍需要本机可用的 `sh`；本机确认需要交互式终端。已验收环境与剩余边界见[下文](#验收范围与剩余缺口)。
 
 ## 核对和解压
 
@@ -10,9 +10,22 @@
 sha256sum --check SHA256SUMS
 tar -xzf remota-0.1.0-rc.1-linux-amd64.tar.gz
 cd remota-0.1.0-rc.1-linux-amd64
+cat release.json
 ```
 
-示例版本应替换为实际包名。包内目录与程序的权限为 0755，RUNNING.md 与 release.json 为 0644。SHA-256 用于检测损坏，文件仍应从可信交付渠道取得。release.json 记录版本、目标平台、来源提交与工作区是否存在未提交修改；CI 只接受干净来源的候选包。
+示例版本应替换为实际包名。包内目录与程序的权限为 0755，RUNNING.md 与 release.json 为 0644。SHA-256 用于检测损坏，文件仍应从可信交付渠道取得。
+
+将 release.json 的 version、target、revision、dirty 与本次交付记录逐项核对；Linux amd64 候选应为 target=linux-amd64，CI 产物应为 dirty=false。PR 构建的 revision 记录 CI 实际检出的合并提交，可能不同于 PR 头提交。来源与包校验值分别以同次交付的 release.json 和 SHA256SUMS 为准。
+
+## 验收范围与剩余缺口
+
+截至 2026-11-17，已验收的干净来源候选为 0.1.0-rc.1，代码来源 e93e132，CI 实际来源 0226e62。该包在 GitHub 托管 Ubuntu 22.04 amd64 上通过[对应 CI](https://github.com/gongshuiwen/Remota/actions/runs/44094070269)，下载后又在 WSL Linux amd64 通过独立复验，覆盖内嵌管理台、Agent、MCP、命令执行及撤权回收。完整工具版本、来源提交和测试结果统一记录在源码仓库 docs/implementation.md 的“干净来源 CI 与启动稳定性复验”一节。其他版本须按各自的来源与验收记录核对。
+
+- 真实设备休眠与恢复仍待验证，普通时钟推进和清醒状态下跨租约观察不能代替该项验收。
+- 既往有一次启动确认超时尚未定位，本轮重复验收未复现，仍保留为稳定性观察项。
+- 2026-11-18 的源码修复已通过 Windows 原生存储、恢复与启动回归，来源和环境见源码仓库 docs/implementation.md 的“Windows 原生存储与启动回归”一节；Windows 发行包、托管 CI 及其他架构与 macOS 的原生发布验收尚未完成。
+
+当前交付仍为 Linux amd64 候选包。需要复验时，在包的 revision 对应源码检出中，按 docs/implementation.md 的“Linux amd64 候选包与 CI”一节使用现有 tools/verify-release.mjs；测试依赖仅用于验收。包内 RUNNING.md 即本说明的构建时副本，可独立阅读。
 
 ## 初始化与启动
 

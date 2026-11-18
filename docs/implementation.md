@@ -142,7 +142,7 @@ Agent 由本机授权状态、传输循环、独立看门狗和执行器组成�
 
 Agent 的目标矩阵为 Windows、Linux、macOS 的 amd64/arm64；服务端首批发布以 Linux amd64/arm64 为主，同时保留本机开发测试能力。矩阵属于交付目标，只有对应原生 runner 的进程、计时和打包测试通过后才标记支持；交叉编译成功不等于平台验收通过。
 
-后续 CI 按契约静态校验、Go 单元/集成、前端检查、原生平台测试、发行打包的顺序建立。认证摘要、token、命令和输出不进入构建日志或快照；日志只保留允许的定位元数据。
+Linux amd64 已建立[候选包 CI](#linux-amd64-候选包与-ci)：先校验契约并统一构建打包，再运行前端、Go、原生探针与解压产物验收，全部通过后归档。其他平台的原生门禁随验收补齐。认证摘要、token、命令和输出不进入构建日志或快照；日志只保留允许的定位元数据。
 
 每步记录通过的用例 ID 与尚未覆盖的真实边界。实施时首先运行现有[最小校验入口](contracts/acceptance/README.md#最小校验入口)，再按当前变更增加必要测试；目录、模型、工具定义与样例共同保持一致。
 
@@ -191,6 +191,8 @@ Windows 的时钟探针绑定 QueryInterruptTimePrecise，包含休眠补偿；m
 | macOS amd64 / arm64 | 均通过 | 无原生 runner，未运行 |
 | 真实休眠 | 不适用 | 未执行；仅清醒状态的默认及 1 秒时钟窗口通过 |
 | Go 竞态检测 | 不适用 | 2.0 独立探针未运行竞态；2.1 核心的竞态结果见[下节](#21-控制核心结果) |
+
+此表保留 2.0 当时的验证结果；当前 Linux 交付证据与剩余缺口见 [2.7](#干净来源-ci-与启动稳定性复验)。
 
 ### 复跑入口与收口条件
 
@@ -248,7 +250,7 @@ go test -race -count=1 -timeout=90s ./...
 
 初始化、HTTPS 部署、秘密交付与离线恢复统一见[运行说明](operations.md)。源码调试时，在生成内嵌资源后，可将说明中的 `./remota-server` 替换为 `go run ./cmd/remota-server`；参数和故障处理规则相同。
 
-本阶段在 WSL Linux amd64 的 Linux 文件系统上运行服务进程和存储测试。Windows 原生测试中服务端存储初始化失败；当前目录同步使用只读句柄，而 [FlushFileBuffers 要求 GENERIC_WRITE](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)，仍需单独定位和修复，目前请使用 WSL/Linux。macOS 原生目录同步和持久性尚未验证，交叉编译不等于平台通过。真实系统休眠和浏览器端到端验收仍在后续阶段；MCP 的验证范围见 [2.4](#24-mcp-与任务闭环结果)。
+本阶段在 WSL Linux amd64 的 Linux 文件系统上运行服务进程和存储测试。Windows 原生测试当时在存储初始化处失败，后续定位与修复见 [2.7 第五批](#windows-原生存储与启动回归)。macOS 原生目录同步和持久性尚未验证，交叉编译不等于平台通过。浏览器端到端的后续结果见 [2.7](#干净来源-ci-与启动稳定性复验)，真实休眠仍待验证；MCP 的验证范围见 [2.4](#24-mcp-与任务闭环结果)。
 
 在有 C 编译器的 Linux 测试环境从仓库根目录运行，竞态检测设置 `CGO_ENABLED=1`：
 
@@ -305,7 +307,7 @@ Agent 已接入本机 full 二次确认、一次性开始许可、真实命令�
 | full 二次确认未通过时不授权、凭据不回显，以及决定应答未返回时的本机降权 | [终端测试](../cmd/remota-agent/terminal_linux_test.go)、[授权竞态测试](../internal/agent/consent_integration_test.go) |
 | Windows 产品 CLI 经 ConPTY 完成本机 full 二次确认；真实 MCP 命令链路、意图重试只执行一次、许可与结果应答丢失、双流输出上限、取消与超时、MCP 身份失效、本机降权与结束、poll 失败及长命令续租；用原生进程句柄核对父子进程退出。工具发现、协议错误及元数据规则由 2.4 测试承接 | [Windows 端到端验收](../tests/integration/agent_windows_test.go) |
 
-本次已在 WSL Linux amd64 运行真实进程、HTTP 联合测试及 Go 竞态测试；Windows amd64 原生运行了 Agent 输出和进程树取消测试、Job 持有者崩溃探针及普通时钟推进检查，并通过 Linux 服务端、真实 MCP 与 Windows 原生 full Agent 的 10 个端到端场景。长命令实际运行 33 秒，验证持续 poll 续租可跨过首个 30 秒租约；没有以模拟时钟替代该观察。Windows 原生服务端存储初始化问题仍在，macOS 与其他架构没有原生 runner。其余五组目标的 Agent 和测试已交叉编译；真实休眠和完整验收清单尚未验证，因此 2.5 的平台验收门槛尚未全部通过。交叉编译不代表进程回收或休眠行为已在对应平台验证。
+本次已在 WSL Linux amd64 运行真实进程、HTTP 联合测试及 Go 竞态测试；Windows amd64 原生运行了 Agent 输出和进程树取消测试、Job 持有者崩溃探针及普通时钟推进检查，并通过 Linux 服务端、真实 MCP 与 Windows 原生 full Agent 的 10 个端到端场景。长命令实际运行 33 秒，验证持续 poll 续租可跨过首个 30 秒租约；没有以模拟时钟替代该观察。当时的 Windows 原生服务端存储问题后续已在 [2.7 第五批](#windows-原生存储与启动回归)修复，macOS 与其他架构没有原生 runner。其余五组目标的 Agent 和测试已交叉编译；真实休眠和完整验收清单尚未验证，因此 2.5 的平台验收门槛尚未全部通过。交叉编译不代表进程回收或休眠行为已在对应平台验证。
 
 Windows 端到端验收从仓库根目录的 PowerShell 运行，需要 Go 1.27.3、支持 ConPTY 的 Windows、可用的 WSL/Linux，以及 Windows 到 WSL 服务的 localhost 转发。`REMOTA_E2E_WSL_DISTRO` 可选指定已安装的发行版，未设置时使用默认发行版：
 
@@ -374,7 +376,7 @@ Windows 的浏览器测试通过 WSL/Linux 运行真实服务端，需要可用�
 | 应答状态与 JSON 媒体类型、修改方法/正文/Schema/资源 ID/epoch、签发类型/关联 ID/轮换来源匹配、编译失败后的目录清理与原始错误保留 | [请求校验](../web/src/api.test.ts)、[启动器异常清理](../web/e2e/server.test.ts) |
 | 真实 HTTP 登录正反例、Cookie/CSRF、三类列表与筛选、纯文本渲染、退出与恢复、修订冲突保留草稿后保存、分别结束客户端与设备、成功处理后丢失修改应答、access/MCP 签发后真实鉴权及轮换和撤销的关联影响、签发与轮换应答丢失后的核对与撤销、秘密关闭及重载清理、语言切换保留焦点与秘密、只读接入指引和会话 ID 复制回退、移动端无页面横向溢出 | [11 个浏览器场景](../web/e2e/console.spec.ts)、[Linux 测试服务](../tests/integration/console_linux_test.go) |
 
-2.6 的管理台交互已接入；内嵌资源与统一构建见下节。Windows 原生服务端存储问题及各平台原生验收缺口继续按前文记录处理。
+2.6 的管理台交互已接入；内嵌资源与统一构建见下节。Windows 原生存储的后续修复见 [2.7 第五批](#windows-原生存储与启动回归)，各平台剩余验收缺口统一见[末节](#剩余缺口与通过条件)。
 
 ## 2.7 集成与发布进展
 
@@ -455,16 +457,18 @@ node tools/release.mjs 0.1.0-rc.1
 安装前文要求的 Chromium 与 certutil，并设置 REMOTA_HTTPS_CHROMIUM 后，从仓库根目录运行：
 
 ```sh
+npm --prefix web ci
+npm --prefix web run build
 node tools/verify-release.mjs dist/releases/remota-0.1.0-rc.1-linux-amd64
 ```
 
-验收先核对 SHA-256、固定文件清单，以及归档中每个条目的类型和精确权限，再解压至独立临时目录；权限检查不受运行者 umask 影响。随后核对 Linux amd64、版本和来源提交，来源提交须与当前验收检出一致。将该目录作为唯一 REMOTA_BINARY_DIR，顺序运行空 PATH 启动验收和既有 HTTPS 联合场景；失败立即返回非零，结束清理本次解压目录，清理失败不遮住原始验收错误。不会复制二进制并修正权限，也不会重建产品或选择默认 dist 产物。运行该入口前须已有 web 锁定依赖；若候选包来自其他提交，应切换到对应检出执行验收。
+验收先核对 SHA-256、固定文件清单，以及归档中每个条目的类型和精确权限，再解压至独立临时目录；权限检查不受运行者 umask 影响。随后核对 Linux amd64、版本和来源提交，来源提交须与当前验收检出一致。将该目录作为唯一 REMOTA_BINARY_DIR，顺序运行空 PATH 启动验收和既有 HTTPS 联合场景；失败立即返回非零，结束清理本次解压目录，清理失败不遮住原始验收错误。不会复制二进制并修正权限，也不会重建产品或选择默认 dist 产物。前两步只准备锁定依赖及测试控制器编译所需的 web/dist，产品二进制始终来自候选包。若候选包来自其他提交，应切换到对应检出后准备资源并执行验收。
 
 [打包测试](../tools/release.test.mjs)覆盖固定清单、来源与目标、缺失文件、错误架构、权限过宽或丢失、受限 umask、损坏包、链接、CLI 已有版本预检，以及主操作和清理同时失败。[路径反例](../tools/release-path.test.mjs)需要已生成的默认 Linux amd64 产物和内嵌资源；它通过真实 Go 控制器验证显式目录无效时不会回退，即使默认产物可用。构建后在 Linux amd64 运行 `node --test tools/build.test.mjs tools/release.test.mjs tools/release-path.test.mjs`；业务正常与异常流程继续由既有验收承接。
 
 [CI 工作流](../.github/workflows/candidate.yml)在 main 推送、PR 和手动触发时执行。使用只读仓库权限及固定提交的官方 actions，按 Go 模块选择工具链，固定 Node 26.13.1 与 Python 3.13.15；前端和 Python 使用现有锁定依赖。流程执行契约及构建工具测试、统一构建打包、打包与路径反例、前端格式与单元测试、Go 校验与竞态检查、独立 validation 原生探针、既有 11 个管理台浏览器场景，最后验收解压包。版本和候选目录只定义一次，构建、验收及归档共同引用。仅全部成功后上传 .tar.gz 和 SHA256SUMS，保留 14 天；不上传状态、浏览器快照或临时运行文件。候选版本为 0.1.0-rc.<run_number>，来源记录实际检出的提交；归档名称包含尝试编号，重跑不会覆盖已归档产物。
 
-CI 选择 [GitHub 列出的 Ubuntu 22.04 x64 runner](https://github.com/actions/runner-images#available-images)，处于 [Playwright 支持范围](https://playwright.dev/docs/intro#system-requirements)内；保留 HTTPS 验收的浏览器 sandbox 与证书校验。环境缺失或专项失败不能作为通过；普通时钟探针不证明真实休眠。Windows 服务端存储、其余架构/macOS 原生回收及真实休眠仍待补齐，2.7 尚未整体完成，也没有自动发布正式版本。
+CI 选择 [GitHub 列出的 Ubuntu 22.04 x64 runner](https://github.com/actions/runner-images#available-images)，处于 [Playwright 支持范围](https://playwright.dev/docs/intro#system-requirements)内；保留 HTTPS 验收的浏览器 sandbox 与证书校验。环境缺失或专项失败不能作为通过；普通时钟探针不证明真实休眠。当前交付范围与剩余缺口统一见[下文](#剩余缺口与通过条件)。
 
 本批已在 WSL Linux amd64 使用 Node 26.13.1、Go 1.27.3 与 Chromium 158.0.8127.18 生成并验收 0.1.0-rc.2：归档权限符合约定，空 PATH 启动及完整 HTTPS 联合场景通过，11 个管理台浏览器场景串行通过。两套 Playwright 入口共用 web/test-results，应按 CI 顺序串行执行。24 个工具测试通过，临时变异验证确认路径反例能识别控制器忽略指定产物目录的错误；前端 77 个测试、类型与格式检查、根模块与 validation 竞态检查，以及契约和工作流静态校验通过。
 
@@ -472,10 +476,46 @@ CI 选择 [GitHub 列出的 Ubuntu 22.04 x64 runner](https://github.com/actions/
 
 ### 干净来源 CI 与启动稳定性复验
 
-第四批完成干净来源验收及本轮启动稳定性复验，真实休眠继续待验证。2026-11-17 已将 e93e132 发布至独立验收分支，通过[草稿 PR #1](https://github.com/gongshuiwen/Remota/pull/1)触发[首次托管 CI](https://github.com/gongshuiwen/Remota/actions/runs/44094070269)。当前工作区的未提交并行修改未进入验收来源，远端 main 未更新。
+第四批于 2026-11-17 通过[草稿 PR #1](https://github.com/gongshuiwen/Remota/pull/1)完成[首次托管 CI](https://github.com/gongshuiwen/Remota/actions/runs/44094070269)及下载产物复验，验收来源仅包含已提交文件。以下记录对应该次运行的第一次尝试。
 
-该次 Ubuntu 22.04 amd64 运行全部通过：契约及 10 个 Python 测试、24 个构建与候选工具测试、前端 77 个测试和格式/类型检查、根模块及 validation 的 Go 校验与竞态测试、11 个管理台浏览器场景，以及解压候选包的空 PATH 启动和 HTTPS 联合场景。PR 工作流检出的是合并提交 0226e622416e26f5ef81bdd71b264e5cf52e34ca，其文件树与 e93e132 一致；release.json 如实记录该提交、dirty=false 和 linux-amd64。
+验收对象为 remota-0.1.0-rc.1-linux-amd64.tar.gz，产品代码来源为 [e93e132](https://github.com/gongshuiwen/Remota/commit/e93e132fd4c36e4b3bda99b4b97091abed52adb2)。release.json 的 revision 为 CI 实际检出的 PR 合并提交 0226e622416e26f5ef81bdd71b264e5cf52e34ca，其文件树与 e93e132 一致；version=0.1.0-rc.1、target=linux-amd64、dirty=false。包的 SHA-256 为 6ed5b094adf5c5db1ae6684b33318664b80b0b8b3afc597fe55ca6b8f6d8ff28，下载后的本地副本保存在 dist/releases/remota-0.1.0-rc.1-linux-amd64/。
 
-已下载该次上传的 remota-0.1.0-rc.1-linux-amd64.tar.gz 与 SHA256SUMS，包的 SHA-256 为 6ed5b094adf5c5db1ae6684b33318664b80b0b8b3afc597fe55ca6b8f6d8ff28。在上述实际提交的独立检出中，使用 WSL Linux amd64 再次通过解压验收入口，空 PATH 启动及完整 HTTPS 场景通过；产品二进制始终来自下载包。本地副本保存在 dist/releases/remota-0.1.0-rc.1-linux-amd64/。复验须检出 release.json 中的实际提交；CI 产物按现有策略保留 14 天，不作为永久发布地址。
+| 验收环境 | 实际结果 |
+|---|---|
+| GitHub 托管 Ubuntu 22.04 amd64；Go 1.27.3、Node 26.13.1、Python 3.13.15，使用锁定 Playwright 对应的 Chromium | 契约及 10 个 Python 测试、24 个构建与候选工具测试、前端 77 个测试和格式/类型检查、根模块及 validation 的 Go 校验与竞态测试、11 个管理台浏览器场景、解压包的空 PATH 启动及 HTTPS 联合场景全部通过 |
+| Windows 宿主下的 WSL Linux amd64；Go 1.27.3、Node 26.13.1、Chromium 158.0.8127.18 | 在上述实际来源的独立检出中，核对下载包的校验值、权限和元数据，解压包的空 PATH 启动及完整 HTTPS 场景再次通过；产品二进制始终来自下载包 |
+| 同一本地环境、同一下载包的稳定性复验 | 临时探针跨三个新会话，30 次短命令完成后的长命令启动与取消均通过，逐次确认真实进程退出，启动确认耗时 46–49 毫秒；随后串行复跑三个完整 HTTPS 场景均通过，原 8 秒确认期限与每次 33 秒跨租约观察保留 |
 
-启动排查使用同一份下载产物，临时探针跨三个新会话，连续核对 30 次“短命令完成后启动长命令、取消并确认真实进程退出”，启动确认耗时 46–49 毫秒；随后串行复跑三个完整 HTTPS 场景，均通过，原 8 秒确认期限及每次 33 秒跨租约观察保留。临时重复探针只用于本轮排查，长期基线继续沿用已有用例与失败诊断。原偶发超时尚未复现，原因仍未确认，继续保留为稳定性观察项。本批只更新实施记录，产品代码、协议与 CI 配置保持原样；其他平台及真实休眠缺口继续按前文记录。
+复验继续使用上文的 [verify-release.mjs](../tools/verify-release.mjs)，检出须与 release.json 的 revision 一致。重复完整场景可从 web 目录运行 `npm run test:https -- --repeat-each=3`，REMOTA_BINARY_DIR 指向同一份解压产物，并沿用前文浏览器配置；两套 Playwright 入口串行执行。临时探针只作当次观察，长期基线继续沿用已有用例与失败诊断。CI 产物保留 14 天，不作为永久发布地址。
+
+### Windows 原生存储与启动回归
+
+第五批于 2026-11-18 基于 a969a769505848fb7c4396cbb5b1a4314e02ca5e 的本机工作区及本批未提交修复执行。Windows 原生复现确认：既有初始化用例在原实现下失败，独立探针中只读目录句柄调用 Sync 返回 ERROR_ACCESS_DENIED。目录同步现按平台隔离；[Windows 实现](../internal/server/store/sync_windows.go)使用 GENERIC_WRITE 和 FILE_FLAG_BACKUP_SEMANTICS 打开目录，再执行 FlushFileBuffers，刷新与关闭错误继续返回；[Linux/macOS 实现](../internal/server/store/sync_posix.go)保持原同步逻辑。句柄要求见 [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)及 [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)。恢复标记、SQLite 提交顺序及故障降级规则保持原样。
+
+沿用[既有存储测试](../internal/server/store/store_test.go)验证初始化、独占锁、损坏与缺失状态、真实写满、提交前后进程中断及恢复。既有[进程重启测试](../cmd/remota-server/main_process_test.go)现在也在 Windows 执行，核对持久凭据、旧登录失效、签发关联与秘密不重交，并补齐启动失败的安全清理和提前退出诊断；[入口测试](../cmd/remota-server/main_test.go)复用同一份初始化状态，在无恢复标记和有恢复标记时分别核对 inspect 不改变持久管理状态及标记内容。Windows 专项仅新增一个[同步失败反例](../internal/server/store/sync_windows_test.go)：拒绝可写目录句柄时，写标记必须返回失败并保留恢复标记。
+
+临时 overlay 复验确认原实现会被初始化用例检出，跳过同步会被 Windows 反例检出。本轮另对照确认：修正前启动失败会触发清理 panic、提前退出只报超时；修正后保留原始启动错误及退出原因，且不重复等待退出结果。检查期间删除或改写恢复标记，均能被新增只读断言检出。临时探针不保留，也不另建验收入口。
+
+| 原生执行环境 | 实际结果 |
+|---|---|
+| Windows amd64，build 26200，NTFS；Go 1.27.3，CGO_ENABLED=0 | 测试整理后，根模块及独立 validation 的 go mod verify、go vet 与完整 Go 测试再次通过；存储恢复、管理 HTTP、只读检查和真实服务进程重启均通过。测试在 Windows 宿主执行；沙箱对重命名和回环访问的限制不计为产品失败 |
+| WSL Linux amd64，Ubuntu 24.04.5 LTS，内核 6.18.58.1；Go 1.27.3、GCC 13.3.0，CGO_ENABLED=1 | 测试整理后，根模块及 validation 的依赖校验、vet 和完整竞态测试再次通过，覆盖保持原样的 POSIX 同步、真实服务进程重启及有无恢复标记的只读检查 |
+
+Windows 定位与回归可从仓库根目录沿用以下入口：
+
+```powershell
+go test -mod=readonly -count=1 -v -timeout=90s ./internal/server/store ./cmd/remota-server
+```
+
+完整检查沿用 [2.2 根模块](#22-启动与管理底座结果)及 [2.0 validation](#复跑入口与收口条件)入口；本次根模块测试超时为 150 秒、validation 为 120 秒。Windows 本机没有 C 编译器，使用普通 Go 测试；Linux 使用 -race。契约静态校验及 10 个 Python 测试通过。本批没有改变协议字段或业务行为，没有生成新的发行包；上述结果不替代真实休眠或 Windows 发行包联合验收。
+
+### 剩余缺口与通过条件
+
+| 待验证或待定位项 | 当前边界与补齐条件 |
+|---|---|
+| 偶发启动确认超时 | 第三批曾出现一次超时，本轮复验未复现，原因仍未确认；继续按原期限判失败，保留控制器的脱敏诊断，取得可定位证据后修复并复验 |
+| 真实休眠 | 普通时钟推进、模拟休眠及清醒状态下跨租约观察已覆盖；真实设备休眠与恢复尚未执行。沿用[现有时钟探针](#复跑入口与收口条件)及 [B06](contracts/acceptance/README.md#b06-时钟回拨提前与系统休眠)，核对恢复后的授权失效与进程回收，并保留 OS 休眠/恢复记录 |
+| Windows 发布验收 | 本机原生存储与启动回归已通过；Windows 候选包、解压产物联合验收及托管 CI 门禁尚未完成 |
+| 其他架构与 macOS | 按 [2.0 平台矩阵](#已验证的能力与限制)及 [B07](contracts/acceptance/README.md#b07-平台执行与-agent-崩溃)补齐相应原生进程回收、计时与产物验收；交叉编译结果不代表平台支持 |
+
+当前交付范围为 Linux amd64 候选包，2.7 尚未整体完成；正式发布仍待后续安排。运行者使用的适用范围与操作步骤统一见[运行说明](operations.md)。

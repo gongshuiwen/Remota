@@ -394,14 +394,6 @@ func validGuard(g Guard) bool {
 	}
 	return true
 }
-func (s *Store) syncDir() error {
-	f, err := os.Open(s.dir)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
-}
 
 func Initialize(dir string, now time.Time) (Data, Handoff, error) {
 	var d Data
