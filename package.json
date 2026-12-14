@@ -1,0 +1,11 @@
+{
+  "name": "remota",
+  "private": true,
+  "scripts": {
+    "docs:openapi": "node tools/preview_openapi.mjs"
+  },
+  "devDependencies": {
+    "marked": "18.2.0",
+    "marked-gfm-heading-id": "4.1.4"
+  }
+}

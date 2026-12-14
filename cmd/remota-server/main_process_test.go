@@ -1,5 +1,3 @@
-//go:build linux || darwin
-
 package main
 
 import (
@@ -50,7 +48,7 @@ func TestServerProcessRestart(t *testing.T) {
 	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
 	var child *exec.Cmd
-	var done chan error
+	var done <-chan struct{}
 	stop := func() {
 		if child != nil {
 			child.Process.Kill()
@@ -60,15 +58,21 @@ func TestServerProcessRestart(t *testing.T) {
 	}
 	t.Cleanup(stop)
 	start := func() string {
-		child = exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServerProcessRestart$")
-		child.Env = append(os.Environ(), "REMOTA_SERVER_TEST_STATE="+dir, "REMOTA_SERVER_TEST_LISTEN="+address)
+		t.Helper()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServerProcessRestart$")
+		cmd.Env = append(os.Environ(), "REMOTA_SERVER_TEST_STATE="+dir, "REMOTA_SERVER_TEST_LISTEN="+address)
 		var stderr bytes.Buffer
-		child.Stderr = &stderr
-		if err := child.Start(); err != nil {
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		done = make(chan error, 1)
-		go func() { done <- child.Wait() }()
+		exited := make(chan struct{})
+		child, done = cmd, exited
+		var waitErr error
+		go func() {
+			waitErr = cmd.Wait()
+			close(exited)
+		}()
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			r, err := client.Get(base + "/healthz")
@@ -79,12 +83,16 @@ func TestServerProcessRestart(t *testing.T) {
 				}
 			}
 			select {
+			case <-exited:
+				t.Fatalf("server exited before ready: %v\n%s", waitErr, stderr.String())
 			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+				stop()
+				t.Fatalf("server startup: %v\n%s", ctx.Err(), stderr.String())
 			case <-time.After(20 * time.Millisecond):
 			}
 		}
-		t.Fatal("server did not start")
+		stop()
+		t.Fatalf("server did not start\n%s", stderr.String())
 		return ""
 	}
 	request := func(method, path, body string, cookie *http.Cookie, csrf string) (int, []byte, http.Header) {

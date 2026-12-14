@@ -223,7 +223,12 @@ func TestWindowsMCPAgent(t *testing.T) {
 			eventually(t, 10*time.Second, func() bool {
 				return observer.task(t, sid, tid)["execution"].(object)["state"] == "started"
 			})
-			processes := observeProcesses(t, marker)
+			var processes []windows.Handle
+			eventually(t, 10*time.Second, func() bool {
+				var count int
+				processes, count = observeProcesses(t, marker)
+				return count == 2
+			})
 			switch test.name {
 			case "operator_cancel":
 				actor.ok(t, "cancel_task", object{"session_id": sid, "task_id": tid})
@@ -301,28 +306,28 @@ func revocableClient(t *testing.T, s *linuxServer) (*mcpClient, func()) {
 	}
 }
 
-func observeProcesses(t *testing.T, marker string) []windows.Handle {
+func observeProcesses(t *testing.T, marker string) ([]windows.Handle, int) {
 	t.Helper()
+	b, err := os.ReadFile(marker)
+	line, complete := strings.CutSuffix(string(b), "\n")
+	if err != nil || !complete {
+		return nil, 0
+	}
+	ids := strings.Split(strings.TrimSuffix(line, "\r"), ",")
 	var pids [2]uint32
-	eventually(t, 10*time.Second, func() bool {
-		b, err := os.ReadFile(marker)
-		line, complete := strings.CutSuffix(string(b), "\n")
-		if err != nil || !complete {
-			return false
+	if len(ids) != len(pids) {
+		return nil, len(ids)
+	}
+	for i, id := range ids {
+		pid, err := strconv.ParseUint(id, 10, 32)
+		if err != nil || pid == 0 {
+			return nil, i
 		}
-		ids := strings.Split(line, ",")
-		if len(ids) != len(pids) {
-			return false
-		}
-		for i, id := range ids {
-			pid, err := strconv.ParseUint(id, 10, 32)
-			if err != nil || pid == 0 {
-				return false
-			}
-			pids[i] = uint32(pid)
-		}
-		return true
-	})
+		pids[i] = uint32(pid)
+	}
+	if pids[0] == pids[1] {
+		return nil, 1
+	}
 	var handles []windows.Handle
 	for _, pid := range pids {
 		handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
@@ -333,5 +338,5 @@ func observeProcesses(t *testing.T, marker string) []windows.Handle {
 		}
 		handles = append(handles, handle)
 	}
-	return handles
+	return handles, len(pids)
 }

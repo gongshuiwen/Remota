@@ -27,6 +27,18 @@ import { verifyRelease } from "./verify-release.mjs";
 const revision = "a".repeat(40);
 const version = "0.1.0-rc.1";
 const project = fileURLToPath(new URL("../", import.meta.url));
+const windows = process.platform === "win32";
+const os = windows ? "windows" : "linux";
+const target = os + "-amd64";
+const extension = windows ? ".zip" : ".tar.gz";
+const [server, agent] = ["remota-server", "remota-agent"].map(
+  (name) => name + (windows ? ".exe" : ""),
+);
+const wrongBinary = windows ? /Windows amd64 PE/ : /Linux amd64 ELF/;
+const machineOffset = windows ? 68 : 18;
+const archiveTool = windows
+  ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+  : "tar";
 
 function fixture(t, archiveFailure) {
   const base = resolve(tmpdir());
@@ -36,30 +48,45 @@ function fixture(t, archiveFailure) {
       throw new Error("Unexpected fixture cleanup path");
     rmSync(root, { recursive: true, force: true });
   });
-  const binaries = join(root, "dist/linux-amd64");
+  const binaries = join(root, "dist", target);
   mkdirSync(binaries, { recursive: true });
-  const elf = Buffer.alloc(64);
-  Buffer.from("7f454c46020101", "hex").copy(elf);
-  elf.writeUInt16LE(62, 18);
-  for (const file of ["remota-server", "remota-agent"])
-    writeFileSync(join(binaries, file), elf, { mode: 0o755 });
+  const binary = Buffer.alloc(windows ? 0x158 : 64);
+  if (windows) {
+    binary.writeUInt16LE(0x5a4d, 0);
+    binary.writeUInt32LE(64, 60);
+    binary.writeUInt32LE(0x4550, 64);
+    binary.writeUInt16LE(0xf0, 84);
+    binary.writeUInt16LE(2, 86);
+    binary.writeUInt16LE(0x20b, 88);
+  } else Buffer.from("7f454c46020101", "hex").copy(binary);
+  binary.writeUInt16LE(windows ? 0x8664 : 62, machineOffset);
+  for (const file of [server, agent])
+    writeFileSync(join(binaries, file), binary, { mode: 0o755 });
   mkdirSync(join(root, "docs"));
   writeFileSync(join(root, "docs/operations.md"), "# Run the candidate\n");
   const exec = childProcess.execFileSync;
   t.mock.method(childProcess, "execFileSync", (command, args, options) => {
     if (command === "git")
       return args[0] === "rev-parse" ? revision + "\n" : "";
-    if (command === "tar" && archiveFailure) throw archiveFailure;
+    if (command === archiveTool && archiveFailure) throw archiveFailure;
     return exec(command, args, options);
   });
   const extracted = join(root, "unpacked");
   mkdirSync(extracted);
-  return { root, binaries, elf, extracted };
+  return { root, binaries, binary, extracted };
+}
+
+function changeArchitecture(directory) {
+  const file = join(directory, agent);
+  const binary = readFileSync(file);
+  binary.writeUInt16LE(windows ? 0xaa64 : 183, machineOffset);
+  writeFileSync(file, binary);
 }
 
 function environment(t, key, value) {
   const previous = process.env[key];
-  process.env[key] = value;
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
   t.after(() => {
     if (previous === undefined) delete process.env[key];
     else process.env[key] = previous;
@@ -89,16 +116,20 @@ function removalFailure(t, prefix, error) {
   });
 }
 
-function reseal(candidate, payload) {
-  const archive = `${basename(candidate)}.tar.gz`;
-  childProcess.execFileSync("tar", [
-    "--sort=name",
-    "-czf",
-    join(candidate, archive),
-    "-C",
-    dirname(payload),
-    basename(payload),
-  ]);
+function reseal(candidate, payload, mtree) {
+  const archive = basename(candidate) + extension;
+  childProcess.execFileSync(
+    archiveTool,
+    [
+      ...(windows ? ["-caf"] : ["--sort=name", "-czf"]),
+      join(candidate, archive),
+      "-C",
+      dirname(payload),
+      basename(payload),
+      ...(mtree ? ["@-"] : []),
+    ],
+    { input: mtree },
+  );
   const hash = createHash("sha256")
     .update(readFileSync(join(candidate, archive)))
     .digest("hex");
@@ -106,13 +137,16 @@ function reseal(candidate, payload) {
 }
 
 describe(
-  "Linux amd64 candidate packaging",
-  { skip: process.platform !== "linux" || process.arch !== "x64" },
+  `${target} candidate packaging`,
+  {
+    skip:
+      !["linux", "win32"].includes(process.platform) || process.arch !== "x64",
+  },
   () => {
     test("fixed payload round-trips with provenance and modes; existing candidate is preserved", (t) => {
       const f = fixture(t);
       writeFileSync(join(f.binaries, "not-for-release.log"), "fixture only");
-      chmodSync(join(f.binaries, "remota-agent"), 0o777);
+      if (!windows) chmodSync(join(f.binaries, agent), 0o777);
       const mask = process.umask(0o077);
       t.after(() => process.umask(mask));
       const candidate = packageRelease(version, f.root);
@@ -120,22 +154,24 @@ describe(
       assert.deepEqual(readdirSync(binaries).sort(), [
         "RUNNING.md",
         "release.json",
-        "remota-agent",
-        "remota-server",
+        agent,
+        server,
       ]);
-      assert.deepEqual(readFileSync(join(binaries, "remota-agent")), f.elf);
-      assert.equal(
-        statSync(join(binaries, "remota-agent")).mode & 0o777,
-        0o755,
-      );
-      assert.equal(statSync(join(binaries, "RUNNING.md")).mode & 0o777, 0o644);
+      assert.deepEqual(readFileSync(join(binaries, agent)), f.binary);
+      if (!windows) {
+        assert.equal(statSync(join(binaries, agent)).mode & 0o777, 0o755);
+        assert.equal(
+          statSync(join(binaries, "RUNNING.md")).mode & 0o777,
+          0o644,
+        );
+      }
       assert.deepEqual(
         JSON.parse(readFileSync(join(binaries, "release.json"))),
         {
           version,
           revision,
           dirty: false,
-          target: "linux-amd64",
+          target,
         },
       );
       const before = readFileSync(join(candidate, "SHA256SUMS"));
@@ -146,16 +182,13 @@ describe(
     for (const { name, mutate, error } of [
       {
         name: "missing binary",
-        mutate: (f) => rmSync(join(f.binaries, "remota-agent")),
+        mutate: (f) => rmSync(join(f.binaries, agent)),
         error: /ENOENT/,
       },
       {
         name: "wrong architecture",
-        mutate: (f) => {
-          f.elf.writeUInt16LE(183, 18);
-          writeFileSync(join(f.binaries, "remota-agent"), f.elf);
-        },
-        error: /Linux amd64 ELF/,
+        mutate: (f) => changeArchitecture(f.binaries),
+        error: wrongBinary,
       },
       {
         name: "missing guide",
@@ -180,7 +213,7 @@ describe(
       );
       const candidate = packageRelease(version, f.root);
       writeFileSync(
-        join(candidate, `${basename(candidate)}.tar.gz`),
+        join(candidate, basename(candidate) + extension),
         "damaged fixture",
       );
       assert.throws(
@@ -188,6 +221,25 @@ describe(
         /checksum mismatch/,
       );
       assert.deepEqual(readdirSync(f.extracted), []);
+    });
+
+    test("replacing the source after hashing cannot change the extracted files", (t) => {
+      const f = fixture(t);
+      const candidate = packageRelease(version, f.root);
+      const archive = join(candidate, basename(candidate) + extension);
+      const exec = childProcess.execFileSync;
+      t.mock.method(
+        childProcess,
+        "execFileSync",
+        (...args) => {
+          writeFileSync(archive, "replacement");
+          return exec(...args);
+        },
+        { times: 1 },
+      );
+      const binaries = unpackRelease(candidate, f.extracted, f.root);
+      assert.equal(readFileSync(archive, "utf8"), "replacement");
+      assert.deepEqual(readFileSync(join(binaries, agent)), f.binary);
     });
 
     for (const { name, mutate, error, beforeExtract } of [
@@ -200,7 +252,10 @@ describe(
       {
         name: "filename whitespace",
         mutate: (p) =>
-          renameSync(join(p, "remota-server"), join(p, "remota-server ")),
+          renameSync(
+            join(p, server),
+            join(p, windows ? "remota server.exe" : "remota-server "),
+          ),
         error: /file list/,
         beforeExtract: true,
       },
@@ -208,22 +263,27 @@ describe(
         name: "symlink",
         mutate: (p) => {
           rmSync(join(p, "RUNNING.md"));
-          symlinkSync("remota-agent", join(p, "RUNNING.md"));
+          // Let Windows tar create the ZIP entry without OS symlink privileges.
+          if (windows)
+            return `#mtree\n${basename(p)}/RUNNING.md type=link link=${agent}\n`;
+          symlinkSync(agent, join(p, "RUNNING.md"));
         },
         error: /file type or permissions/,
         beforeExtract: true,
       },
-      ...[
-        ["lost execute permission", "remota-agent", 0o644],
-        ["writable program", "remota-agent", 0o777],
-        ["executable guide", "RUNNING.md", 0o777],
-        ["writable directory", "", 0o777],
-      ].map(([name, file, mode]) => ({
-        name,
-        mutate: (p) => chmodSync(join(p, file), mode),
-        error: /file type or permissions/,
-        beforeExtract: true,
-      })),
+      ...(windows
+        ? []
+        : [
+            ["lost execute permission", agent, 0o644],
+            ["writable program", agent, 0o777],
+            ["executable guide", "RUNNING.md", 0o777],
+            ["writable directory", "", 0o777],
+          ].map(([name, file, mode]) => ({
+            name,
+            mutate: (p) => chmodSync(join(p, file), mode),
+            error: /file type or permissions/,
+            beforeExtract: true,
+          }))),
       {
         name: "wrong revision",
         mutate: (p) => {
@@ -246,13 +306,18 @@ describe(
         },
         error: /clean candidate source/,
       },
+      {
+        name: "wrong executable architecture in the archive",
+        mutate: changeArchitecture,
+        error: wrongBinary,
+      },
     ]) {
       test(`a valid checksum cannot hide ${name}`, (t) => {
         const f = fixture(t);
         const candidate = packageRelease(version, f.root);
         const payload = unpackRelease(candidate, f.extracted, f.root);
-        mutate(payload, t);
-        reseal(candidate, payload);
+        const mtree = mutate(payload, t);
+        reseal(candidate, payload, mtree);
         const second = join(f.root, "second-unpack");
         mkdirSync(second);
         assert.throws(() => unpackRelease(candidate, second, f.root), error);
@@ -260,29 +325,60 @@ describe(
       });
     }
 
-    for (const fails of [false, true]) {
-      test(`acceptance uses extracted binaries and cleans after subprocess failure=${fails}`, (t) => {
+    const browserCommand = windows ? "cmd.exe" : "npm";
+    for (const { name, https = true, fail, result = "pass", error } of [
+      { name: "platform default", https: false },
+      ...(windows ? [{ name: "explicit HTTPS" }] : []),
+      { name: "failed Go command", fail: "go", error: /acceptance failed: go/ },
+      {
+        name: "failed HTTPS command",
+        fail: browserCommand,
+        error: /acceptance failed: npm/,
+      },
+      { name: "skipped startup", result: "skip", error: /TestBinaryStartup/ },
+      { name: "missing startup", result: null, error: /TestBinaryStartup/ },
+    ]) {
+      test(`extracted candidate acceptance: ${name}`, (t) => {
         const f = fixture(t);
         const candidate = packageRelease(version, f.root);
-        environment(t, "REMOTA_HTTPS_CHROMIUM", "/fixture-browser");
+        const full = !windows || https;
+        environment(
+          t,
+          "REMOTA_HTTPS_CHROMIUM",
+          full ? "/fixture-browser" : undefined,
+        );
         const calls = [];
-        t.mock.method(childProcess, "spawnSync", (command, _args, options) => {
+        const events = [{ Action: "pass" }];
+        if (result)
+          events.unshift({ Action: result, Test: "TestBinaryStartup" });
+        t.mock.method(childProcess, "spawnSync", (command, args, options) => {
           const path = options.env.REMOTA_BINARY_DIR;
           assert.notEqual(path, f.binaries);
-          assert.equal(existsSync(join(path, "remota-agent")), true);
-          calls.push({ command, path });
-          return { status: fails ? 7 : 0 };
+          assert.ok(existsSync(join(path, agent)));
+          assert.ok(existsSync(join(path, server)));
+          assert.equal(options.env.REMOTA_HTTPS_TARGET, os);
+          calls.push({ command, args, path });
+          return {
+            status: command === fail ? 7 : 0,
+            stdout: events.map((event) => JSON.stringify(event)).join("\n"),
+          };
         });
-        if (fails)
-          assert.throws(
-            () => verifyRelease(candidate, f.root),
-            /acceptance failed: go/,
-          );
-        else verifyRelease(candidate, f.root);
+        const verify = () =>
+          verifyRelease(candidate, f.root, https ? { https } : undefined);
+        if (error) assert.throws(verify, error);
+        else verify();
         assert.deepEqual(
           calls.map((call) => call.command),
-          fails ? ["go"] : ["go", "npm"],
+          full && result === "pass" && fail !== "go"
+            ? ["go", browserCommand]
+            : ["go"],
         );
+        assert.ok(calls[0].args.includes("^TestBinaryStartup$"));
+        assert.ok(calls[0].args.includes("-json"));
+        if (calls.length === 2) {
+          assert.equal(calls[1].path, calls[0].path);
+          assert.match(calls[1].args.join(" "), /run test:https$/);
+        }
         assert.equal(existsSync(calls[0].path), false);
       });
     }
@@ -313,7 +409,10 @@ describe(
       environment(t, "REMOTA_HTTPS_CHROMIUM", "/fixture-browser");
       const secondary = new Error("acceptance cleanup blocked");
       removalFailure(t, "remota-release-check-", secondary);
-      t.mock.method(childProcess, "spawnSync", () => ({ status: 7 }));
+      t.mock.method(childProcess, "spawnSync", () => ({
+        status: 7,
+        stdout: "",
+      }));
       assert.throws(
         () => verifyRelease(candidate, f.root),
         (error) => {

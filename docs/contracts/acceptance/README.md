@@ -46,10 +46,11 @@ python tools/validate_contracts.py
 python tools/validate_contracts.py --refresh-openapi
 ```
 
-校验工具的回归检查与真实 HTTP 契约检查分别执行：
+校验工具的回归检查与真实 HTTP 契约检查分别执行；Node.js 预览测试需要先在仓库根目录执行 `npm install`：
 
 ```text
 python -m unittest discover -s tools -p "test_*.py"
+node --test tools/preview_openapi.test.mjs
 go test -mod=readonly -count=1 -timeout=120s ./internal/contracttest ./internal/protocol ./internal/server
 ```
 

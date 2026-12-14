@@ -1,6 +1,6 @@
 import { chromium, expect, test as base } from '@playwright/test';
 import { login, openCredential, receiveSecret, snapshot } from './console';
-import { startHTTPS } from './https';
+import { httpsFixtureMS, startHTTPS } from './https';
 
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
 type Products = Awaited<ReturnType<typeof startHTTPS>>;
@@ -14,7 +14,7 @@ const test = base.extend<{}, { products: Products }>({
         await products.stop();
       }
     },
-    { scope: 'worker' },
+    { scope: 'worker', timeout: httpsFixtureMS },
   ],
   browser: async ({ products }, use) => {
     const browser = await chromium.connectOverCDP(products.cdp);
@@ -35,7 +35,10 @@ type Task = {
   outcome?: string;
   details_available: boolean;
   execution: { state: string; exit_code?: number };
-  result?: { stdout: { text: string }; stderr: { text: string } };
+  result?: {
+    stdout: { text: string; captured_bytes: number; truncated: boolean };
+    stderr: { text: string; captured_bytes: number; truncated: boolean };
+  };
 };
 type Observation = { polls: number; processes_stopped: boolean; agent_exited: boolean };
 
@@ -85,6 +88,7 @@ test('真实产品经 HTTPS 完成本机确认、MCP 执行、跨租约与浏览
   await mcpForm.getByRole('checkbox').check();
   await mcpForm.getByRole('button', { name: '签发凭据', exact: true }).click();
   const mcp = await receiveSecret(page);
+  let currentMCP = mcp.secret;
   await products.call({ action: 'agent', token: access.secret, trusted: false });
   expect((await snapshot(page)).sessions.length).toBe(0);
   await products.call({ action: 'connect', token: mcp.secret });
@@ -146,18 +150,26 @@ test('真实产品经 HTTPS 完成本机确认、MCP 执行、跨租约与浏览
       name: 'get_agent_info',
       arguments: { session_id: sid },
     });
-    expect(info.os).toBe('linux');
-    expect(info.supported_shells).toContain('sh');
-    const short = await products.call<{ task: Task }>({
+    expect(info.os).toBe(products.os);
+    expect(info.supported_shells).toContain(products.os === 'windows' ? 'powershell' : 'sh');
+    const limited = await products.call<{ task: Task }>({
       action: 'command',
       session: sid,
-      kind: 'short',
+      kind: 'limited',
     });
-    const result = await settled(sid, short.task.id);
-    expect(result.outcome).toBe('succeeded');
-    expect(result.execution).toMatchObject({ state: 'exited', exit_code: 0 });
-    expect(result.result?.stdout.text).toBe('tls-out');
-    expect(result.result?.stderr.text).toBe('tls-err');
+    const bounded = await settled(sid, limited.task.id);
+    expect(bounded.outcome).toBe('succeeded');
+    expect(bounded.execution).toMatchObject({ state: 'exited', exit_code: 0 });
+    for (const [stream, prefix, character] of [
+      ['stdout', 'tls-out', 'x'],
+      ['stderr', 'tls-err', 'e'],
+    ] as const) {
+      expect(bounded.result?.[stream]).toMatchObject({
+        text: prefix + character.repeat(8192 - prefix.length),
+        captured_bytes: 8192,
+        truncated: true,
+      });
+    }
     const long = await products.call<{ task: Task }>({
       action: 'command',
       session: sid,
@@ -230,12 +242,31 @@ test('真实产品经 HTTPS 完成本机确认、MCP 执行、跨租约与浏览
       .click();
     await page.getByRole('button', { name: '确认轮换', exact: true }).click();
     const rotated = await receiveSecret(page);
+    currentMCP = rotated.secret;
     await products.call({ action: 'revoked' });
     await products.call({ action: 'connect', token: rotated.secret });
     await products.call({ action: 'tool', name: 'list_sessions', arguments: {} });
     expect(
       (await snapshot(page)).credentials.find((value) => value.id === rotated.id)?.allow_exec,
     ).toBe(true);
+  });
+  await test.step('真实产品重启保留凭据并清空临时身份', async () => {
+    const before = await snapshot(page);
+    await products.call({ action: 'restart' });
+    expect(await page.evaluate(async () => (await fetch('/api/v1/admin/state')).status)).toBe(401);
+    await page.reload();
+    await login(page, products.password);
+    const after = await snapshot(page);
+    expect(after.server.server_epoch).not.toBe(before.server.server_epoch);
+    expect(after.sessions).toEqual([]);
+    expect(after.clients).toEqual([]);
+    const credentials = (state: typeof before) =>
+      state.credentials
+        .map(({ effects_count, ...value }) => value)
+        .sort((a, b) => a.id.localeCompare(b.id));
+    expect(credentials(after)).toEqual(credentials(before));
+    await products.call({ action: 'connect', token: currentMCP });
+    await products.call({ action: 'tool', name: 'list_sessions', arguments: {} });
   });
   await page.getByRole('button', { name: '退出登录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '登录管理台', exact: true })).toBeVisible();

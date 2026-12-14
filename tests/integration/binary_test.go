@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package integration
 
@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -22,7 +23,7 @@ import (
 func TestBinaryStartup(t *testing.T) {
 	artifacts := os.Getenv("REMOTA_BINARY_DIR")
 	if artifacts == "" {
-		t.Skip("set REMOTA_BINARY_DIR to the native Linux build output")
+		t.Skip("set REMOTA_BINARY_DIR to the native product binaries")
 	}
 	dir := t.TempDir()
 	artifacts, err := filepath.Abs(artifacts)
@@ -30,6 +31,9 @@ func TestBinaryStartup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	t.Cleanup(cancel)
 	command := func(name string, args ...string) *exec.Cmd {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
 		cmd := exec.CommandContext(ctx, filepath.Join(artifacts, name), args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH="}
@@ -53,24 +57,47 @@ func TestBinaryStartup(t *testing.T) {
 	require(t, listener.Close())
 	base := "http://" + address
 	child := command("remota-server", "serve", "--state-dir", state, "--listen", address)
+	var stderr bytes.Buffer
+	child.Stderr = &stderr
 	require(t, child.Start())
-	done := make(chan error, 1)
-	go func() { done <- child.Wait() }()
+	done := make(chan struct{})
+	var waitErr error
+	go func() { waitErr = child.Wait(); close(done) }()
 	t.Cleanup(func() {
-		child.Process.Signal(syscall.SIGTERM)
+		var signal os.Signal = syscall.SIGTERM
+		if runtime.GOOS == "windows" {
+			signal = os.Kill
+		}
+		if err := child.Process.Signal(signal); err != nil {
+			t.Errorf("binary stop failed: %v", err)
+		}
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("binary did not shut down cleanly: %v", err)
+		case <-done:
+			if runtime.GOOS == "windows" {
+				// Go's Windows Process.Kill terminates the test process with status 1.
+				if child.ProcessState == nil || child.ProcessState.ExitCode() != 1 {
+					t.Errorf("unexpected Windows binary exit: %v\n%s", waitErr, stderr.String())
+				}
+			} else if waitErr != nil {
+				t.Errorf("binary did not shut down cleanly: %v\n%s", waitErr, stderr.String())
 			}
 		case <-time.After(5 * time.Second):
 			child.Process.Kill()
-			<-done
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
 			t.Error("binary shutdown timed out")
 		}
 	})
 	client := &http.Client{Timeout: time.Second}
+	t.Cleanup(client.CloseIdleConnections)
 	eventually(t, 8*time.Second, func() bool {
+		select {
+		case <-done:
+			t.Fatalf("binary exited during startup: %v\n%s", waitErr, stderr.String())
+		default:
+		}
 		r, err := client.Get(base + "/healthz")
 		if err != nil {
 			return false

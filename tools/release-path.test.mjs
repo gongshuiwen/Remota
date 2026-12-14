@@ -4,20 +4,24 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import prepareHTTPS, { startHTTPS } from "../web/e2e/https.ts";
+const windows = process.platform === "win32";
+const target = windows ? "windows" : "linux";
 
 test(
   "missing explicit binaries fail even when default products exist",
   {
-    skip: process.platform !== "linux" || process.arch !== "x64",
+    skip:
+      !["linux", "win32"].includes(process.platform) || process.arch !== "x64",
     timeout: 150_000,
   },
   async (t) => {
     const root = fileURLToPath(new URL("../", import.meta.url));
     for (const name of ["remota-server", "remota-agent"])
       assert.ok(
-        existsSync(join(root, "dist/linux-amd64", name)),
-        "Build Linux amd64 products before the path regression",
+        existsSync(
+          join(root, `dist/${target}-amd64`, name + (windows ? ".exe" : "")),
+        ),
+        "Build native amd64 products before the path regression",
       );
     const base = resolve(tmpdir());
     const temporary = mkdtempSync(join(base, "remota-path-test-"));
@@ -26,6 +30,7 @@ test(
       "REMOTA_HTTPS_CHROMIUM",
       "REMOTA_HTTPS_HELPER",
       "REMOTA_HTTPS_BINARIES",
+      "REMOTA_HTTPS_TARGET",
     ];
     const saved = keys.map((key) => process.env[key]);
     t.after(() => {
@@ -40,6 +45,9 @@ test(
     const missing = join(temporary, "missing-binaries");
     process.env.REMOTA_BINARY_DIR = missing;
     process.env.REMOTA_HTTPS_CHROMIUM = "/not-needed-for-missing-binaries";
+    process.env.REMOTA_HTTPS_TARGET = target;
+    const { default: prepareHTTPS, startHTTPS } =
+      await import("../web/e2e/https.ts");
     const clean = await prepareHTTPS();
     try {
       await assert.rejects(
