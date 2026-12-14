@@ -4,17 +4,25 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  cleanupDirectories,
-  requireLinuxAMD64,
+  cleanupReleasePaths,
+  requireReleaseHost,
   unpackRelease,
 } from "./release.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const startupTest = "TestBinaryStartup";
 
-export function verifyRelease(directory, sourceRoot = root) {
-  requireLinuxAMD64();
-  if (!process.env.REMOTA_HTTPS_CHROMIUM)
-    throw new Error("Set REMOTA_HTTPS_CHROMIUM to a Linux Chromium executable");
+export function verifyRelease(
+  directory,
+  sourceRoot = root,
+  { https = false } = {},
+) {
+  const os = requireReleaseHost();
+  const runHTTPS = os === "linux" || https;
+  if (runHTTPS && !process.env.REMOTA_HTTPS_CHROMIUM?.trim())
+    throw new Error(
+      "Set REMOTA_HTTPS_CHROMIUM to a native Chromium executable",
+    );
   const base = resolve(tmpdir());
   const temporary = mkdtempSync(join(base, "remota-release-check-"));
   let failure;
@@ -22,53 +30,90 @@ export function verifyRelease(directory, sourceRoot = root) {
     const binaries = unpackRelease(resolve(directory), temporary, sourceRoot);
     const env = {
       ...process.env,
-      GOOS: "linux",
+      GOOS: os,
       GOARCH: "amd64",
+      CGO_ENABLED: "0",
       REMOTA_BINARY_DIR: binaries,
+      REMOTA_HTTPS_TARGET: os,
     };
-    function run(command, args, cwd) {
-      const result = childProcess.spawnSync(command, args, {
-        cwd,
-        env,
-        stdio: "inherit",
-        timeout: 360_000,
-      });
-      if (result.error) throw result.error;
-      if (result.status !== 0)
-        throw new Error(`Release acceptance failed: ${command}`);
-    }
-    run(
+    const options = {
+      env,
+      windowsHide: true,
+      // Let Playwright finish its own deadline and Windows CA teardown first.
+      timeout: os === "windows" ? 540_000 : 360_000,
+    };
+    const startup = childProcess.spawnSync(
       "go",
       [
         "test",
+        "-json",
         "-mod=readonly",
         "-count=1",
         "-run",
-        "^TestBinaryStartup$",
+        `^${startupTest}$`,
         "-timeout=45s",
         "./tests/integration",
       ],
-      sourceRoot,
+      {
+        ...options,
+        cwd: sourceRoot,
+        stdio: ["ignore", "pipe", "inherit"],
+        encoding: "utf8",
+      },
     );
-    run("npm", ["run", "test:https"], join(sourceRoot, "web"));
-    console.log(
-      "PASS extracted Linux amd64 candidate: startup and HTTPS acceptance",
-    );
+    if (startup.error) throw startup.error;
+    // A skipped or unmatched test also gives go test a zero exit status.
+    const events = startup.stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    if (startup.status !== 0) {
+      for (const { Output } of events) if (Output) process.stderr.write(Output);
+      throw new Error(`Release acceptance failed: go test ${startupTest}`);
+    }
+    if (
+      !events.some(
+        ({ Test, Action }) => Test === startupTest && Action === "pass",
+      )
+    )
+      throw new Error(
+        `Release acceptance failed: go test ${startupTest} was skipped or missing`,
+      );
+    if (runHTTPS) {
+      const [command, ...args] =
+        os === "windows"
+          ? ["cmd.exe", "/d", "/s", "/c", "npm.cmd run test:https"]
+          : ["npm", "run", "test:https"];
+      const browser = childProcess.spawnSync(command, args, {
+        ...options,
+        cwd: join(sourceRoot, "web"),
+        stdio: "inherit",
+      });
+      if (browser.error) throw browser.error;
+      if (browser.status !== 0)
+        throw new Error("Release acceptance failed: npm");
+    }
+    return `PASS extracted ${os}-amd64 candidate: ${runHTTPS ? "startup and HTTPS acceptance" : "startup"}`;
   } catch (error) {
     failure = error;
     throw error;
   } finally {
-    cleanupDirectories(failure, [[temporary, base]]);
+    cleanupReleasePaths(failure, [[temporary, base]]);
   }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
-    if (process.argv.length !== 3)
+    const [directory, flag, extra] = process.argv.slice(2);
+    if (
+      !directory ||
+      extra !== undefined ||
+      (flag !== undefined && flag !== "--https")
+    )
       throw new Error(
-        "Usage: node tools/verify-release.mjs <candidate-directory>",
+        "Usage: node tools/verify-release.mjs <candidate-directory> [--https]",
       );
-    verifyRelease(process.argv[2]);
+    console.log(verifyRelease(directory, root, { https: flag === "--https" }));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

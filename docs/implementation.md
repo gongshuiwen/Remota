@@ -142,7 +142,9 @@ Agent 由本机授权状态、传输循环、独立看门狗和执行器组成�
 
 Agent 的目标矩阵为 Windows、Linux、macOS 的 amd64/arm64；服务端首批发布以 Linux amd64/arm64 为主，同时保留本机开发测试能力。矩阵属于交付目标，只有对应原生 runner 的进程、计时和打包测试通过后才标记支持；交叉编译成功不等于平台验收通过。
 
-Linux amd64 已建立[候选包 CI](#linux-amd64-候选包与-ci)：先校验契约并统一构建打包，再运行前端、Go、原生探针与解压产物验收，全部通过后归档。其他平台的原生门禁随验收补齐。认证摘要、token、命令和输出不进入构建日志或快照；日志只保留允许的定位元数据。
+[Linux amd64 门禁](#linux-amd64-候选包与-ci)覆盖契约、前端、Go、原生探针和解压产物验收。[Windows amd64 门禁](#windows-amd64-候选包与-ci)检查打包、原生存储和解压启动。每个任务的检查全部通过后才归档。认证摘要、token、命令和输出不进入构建日志或快照。
+
+两个平台都用通过 SHA-256 校验的同一份临时副本检查清单和解压。启动验收要求 `go test` 成功退出，且 `TestBinaryStartup` 本身通过。用例被跳过或未匹配时，验收失败并停止后续步骤。
 
 每步记录通过的用例 ID 与尚未覆盖的真实边界。实施时首先运行现有[最小校验入口](contracts/acceptance/README.md#最小校验入口)，再按当前变更增加必要测试；目录、模型、工具定义与样例共同保持一致。
 
@@ -410,7 +412,7 @@ node tools/build.mjs
 
 [构建入口用例](../tools/build.test.mjs)以独立临时目录验证第二个程序编译失败时保留原产物、成功后替换两份程序，以及临时目录清理。运行 `node --test tools/build.test.mjs`，不执行真实工具链命令。[静态 HTTP 用例](../internal/server/static_test.go)覆盖 JS/CSS 资源及媒体类型、HEAD、方法限制、Host、请求体、目录与编码越界路径、API 鉴权边界，以及静态请求不修改业务状态。
 
-[二进制启动用例](../tests/integration/binary_linux_test.go)直接启动指定目录中已构建的同架构 Linux 产物，工作目录和状态使用独立临时目录，子进程使用空 PATH；检查 Agent 帮助、服务端初始化、健康状态、首页挂载点、引用的 JS/CSS 资源、真实管理员登录及正常停止。初始化秘密只经私有管道进入测试内存，不写入日志。Linux amd64 从仓库根目录运行：
+[二进制启动用例](../tests/integration/binary_test.go)直接启动指定目录中已构建的 Linux 或 Windows 原生产物，工作目录和状态使用独立临时目录，子进程使用空 PATH。检查 Agent 帮助、服务端初始化、健康状态、首页挂载点、引用的 JS/CSS 资源和管理员登录，退出时等待服务端进程回收。初始化秘密只经私有管道进入测试内存。Linux amd64 从仓库根目录运行：
 
 ```sh
 REMOTA_BINARY_DIR="$PWD/dist/linux-amd64" go test -mod=readonly -count=1 -run '^TestBinaryStartup$' -timeout=45s ./tests/integration
@@ -462,7 +464,7 @@ npm --prefix web run build
 node tools/verify-release.mjs dist/releases/remota-0.1.0-rc.1-linux-amd64
 ```
 
-验收先核对 SHA-256、固定文件清单，以及归档中每个条目的类型和精确权限，再解压至独立临时目录；权限检查不受运行者 umask 影响。随后核对 Linux amd64、版本和来源提交，来源提交须与当前验收检出一致。将该目录作为唯一 REMOTA_BINARY_DIR，顺序运行空 PATH 启动验收和既有 HTTPS 联合场景；失败立即返回非零，结束清理本次解压目录，清理失败不遮住原始验收错误。不会复制二进制并修正权限，也不会重建产品或选择默认 dist 产物。前两步只准备锁定依赖及测试控制器编译所需的 web/dist，产品二进制始终来自候选包。若候选包来自其他提交，应切换到对应检出后准备资源并执行验收。
+Linux 解压前检查每个条目的类型和精确权限，解压时保留包内权限，避免运行者 umask 影响验收。解压后核对 Linux amd64、版本和来源提交，来源提交须与当前验收检出一致。将解压目录作为唯一 REMOTA_BINARY_DIR，顺序运行空 PATH 启动验收和既有 HTTPS 联合场景。结束时清理临时目录，清理失败时保留原始验收错误。前两步只准备锁定依赖及测试控制器编译所需的 web/dist，产品二进制始终来自候选包。若候选包来自其他提交，应切换到对应检出后准备资源并执行验收。
 
 [打包测试](../tools/release.test.mjs)覆盖固定清单、来源与目标、缺失文件、错误架构、权限过宽或丢失、受限 umask、损坏包、链接、CLI 已有版本预检，以及主操作和清理同时失败。[路径反例](../tools/release-path.test.mjs)需要已生成的默认 Linux amd64 产物和内嵌资源；它通过真实 Go 控制器验证显式目录无效时不会回退，即使默认产物可用。构建后在 Linux amd64 运行 `node --test tools/build.test.mjs tools/release.test.mjs tools/release-path.test.mjs`；业务正常与异常流程继续由既有验收承接。
 
@@ -534,8 +536,30 @@ npm --prefix web run test:https
 
 首轮 Windows 验收检出了 PID 标记的 CRLF 解析遗漏，也曾因测试 CA 删除确认超时返回失败。整理后，Windows 原生和 WSL Linux 的完整 HTTPS 场景复验通过，按本轮指纹核对 Windows 测试 CA 已删除。前端 79 个单元测试、类型及格式检查通过，新增反例用模拟删除失败核对两类错误及恢复路径。初次验收的静态契约校验和 10 个 Python 工具测试通过。
 
-源码验收不能替代 Windows 候选包、解压产物、托管 CI 或真实休眠验收；运行范围仍见下文。
+候选包的解压验收和 CI 见[下节](#windows-amd64-候选包与-ci)。真实休眠仍待验证。
 
+### Windows amd64 候选包与 CI
+
+Windows 与 Linux 共用 [release.mjs](../tools/release.mjs) 和 [verify-release.mjs](../tools/verify-release.mjs)。Windows amd64 使用[系统自带的 tar.exe](https://learn.microsoft.com/en-us/windows/tar)打包 ZIP，复用统一构建、固定文件清单、SHA256SUMS 和 release.json。包内只有 remota-server.exe、remota-agent.exe、RUNNING.md、release.json，目标为 windows-amd64。已存在的版本先于构建拒绝，失败时清理本次临时产物并保留原始错误。
+
+在 Windows amd64 上从仓库根目录执行。已有版本时换用新版本号。
+
+```powershell
+node tools/release.mjs 0.1.0-rc.1
+node tools/verify-release.mjs dist/releases/remota-0.1.0-rc.1-windows-amd64
+```
+
+Windows 解压前检查 ZIP 条目类型，拒绝目录和普通文件以外的条目。解压后检查两个 AMD64 PE 程序和来源元数据，再在空 PATH 下用解压产物检查启动、管理台资源和登录。验收结束时清理临时目录。
+
+完整 HTTPS 复验建议在一次性 Windows 虚拟机中执行。准备对应源码和前端构建资源，按[上节](#windows-原生产品联合验收)设置 `REMOTA_HTTPS_CHROMIUM`，然后为同一条验收命令加上 `--https`。测试 CA 只进入测试环境的当前用户证书库。
+
+[候选包工作流](../.github/workflows/candidate.yml)在 [windows-2025 amd64 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 增加原生任务，运行构建、打包反例和路径回退检查、存储与重启测试，以及解压后的启动验收。门禁使用回环 HTTP，适合无人值守运行。CI 拒绝 dirty=true 产物，全部检查通过后仅归档 ZIP 和 SHA256SUMS，保留 14 天。Linux 任务继续执行完整 HTTPS 验收。
+
+2026-11-21 在 Windows amd64 build 26200 上用 Go 1.27.3、Node 26.13.1 生成了本机候选 remota-0.1.0-rc.1-windows-amd64.zip。release.json 记录来源 b34bfe97ee3c5fcc61649688c21ea82bda63aab4 和 dirty=true，包的 SHA-256 为 013da2630128b14376b9289110c8825fed4c9e98713ee2794b2f58b776e13bcb。解压启动验收、21 个 Windows 构建与候选工具测试、存储与服务端回归通过，工作流通过 actionlint。WSL Linux amd64 的 24 个工具测试和二进制启动竞态测试均通过。
+
+2026-12-14 基于 b34bfe9 和本批未提交改动复验。原 Windows ZIP 和重新构建的 ZIP 均通过解压启动验收，强制跳过启动测试时验收失败。26 项 Windows 工具测试、存储与重启测试、工作流静态检查通过。WSL Linux amd64 通过 29 项工具测试、启动竞态测试和重新打包后的完整 HTTPS 联合验收。
+
+原 ZIP 的完整 HTTPS 复验停在测试 CA 导入确认，已按两次测试指纹核对均无残留。第六批的原生 HTTPS 记录仍适用于当时的源码产物。完整解压 HTTPS 复验留在隔离 Windows 环境，托管 CI 等待首次运行。
 
 ### 剩余缺口与通过条件
 
@@ -543,7 +567,7 @@ npm --prefix web run test:https
 |---|---|
 | 偶发启动确认超时 | 第三批曾出现一次超时，本轮复验未复现，原因仍未确认；继续按原期限判失败，保留控制器的脱敏诊断，取得可定位证据后修复并复验 |
 | 真实休眠 | 普通时钟推进、模拟休眠及清醒状态下跨租约观察已覆盖；真实设备休眠与恢复尚未执行。沿用[现有时钟探针](#复跑入口与收口条件)及 [B06](contracts/acceptance/README.md#b06-时钟回拨提前与系统休眠)，核对恢复后的授权失效与进程回收，并保留 OS 休眠/恢复记录 |
-| Windows 发布验收 | 本机原生存储、启动及产品 HTTPS 联合验收已通过；Windows 候选包、解压产物验收及托管 CI 门禁尚未完成 |
+| Windows 发布验收 | 原生候选已通过本机解压启动门禁，完整解压 HTTPS 复验与首次托管 CI 运行尚待记录 |
 | 其他架构与 macOS | 按 [2.0 平台矩阵](#已验证的能力与限制)及 [B07](contracts/acceptance/README.md#b07-平台执行与-agent-崩溃)补齐相应原生进程回收、计时与产物验收；交叉编译结果不代表平台支持 |
 
-当前交付范围为 Linux amd64 候选包，2.7 尚未整体完成；正式发布仍待后续安排。运行者使用的适用范围与操作步骤统一见[运行说明](operations.md)。
+当前候选范围为 Linux amd64 和 Windows amd64。各平台的实际验收结果见上文，正式发布仍待后续安排。运行步骤统一见[运行说明](operations.md)。
